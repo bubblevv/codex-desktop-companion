@@ -1,0 +1,193 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const path=require('node:path'),fs=require('node:fs'),os=require('node:os');
+const {DatabaseSync}=require('node:sqlite');
+const {spawnSync}=require('node:child_process');
+const detect=require('../../src/detect'),handoff=require('../../src/handoff');
+const desk=require('../core');
+
+const cap='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-6.3-astra; upstream_status: HTTP 400; cause: 当前会话已达 100 轮上限，请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定。';
+function fixture(t) {
+  const root=fs.realpathSync(os.tmpdir());
+  const home=fs.mkdtempSync(path.join(root,'desk-pirten-'));
+  const cwd=path.join(home,'测试目录'), storage=path.join(home,'handoffs');
+  const db=new DatabaseSync(path.join(home,'state_5.sqlite'));
+  const file=path.join(home,'proxy.db'), cc=new DatabaseSync(file);
+  const now=Date.now(),roots=new Set([detect.key(cwd)]);
+  fs.mkdirSync(cwd);fs.mkdirSync(path.join(home,'sessions'));
+  t.after(()=>{
+    db.close();cc.close();
+    assert.equal(path.dirname(fs.realpathSync(home)),root);
+    assert.ok(path.basename(home).startsWith('desk-pirten-'));
+    fs.rmSync(home,{recursive:true,force:true});
+  });
+  db.exec('CREATE TABLE threads(id TEXT PRIMARY KEY,source TEXT,originator TEXT,thread_source TEXT,archived INTEGER,cwd TEXT,rollout_path TEXT,agent_path TEXT,attached_thread_parent_id TEXT,created_at INTEGER,updated_at INTEGER,model TEXT,model_provider TEXT,reasoning_effort TEXT,project_id TEXT,history_mode TEXT,name TEXT,title TEXT,first_user_message TEXT,sandbox_policy TEXT,approval_mode TEXT)');
+  cc.exec('CREATE TABLE proxy_request_logs(session_id TEXT,app_type TEXT,data_source TEXT,status_code INTEGER,error_message TEXT,created_at INTEGER,input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,latency_ms INTEGER,total_cost_usd REAL)');
+  function add(originator='codex_work_desktop',label='修复构建',overrides={}) {
+    const id=randomUUID(),turn_id=randomUUID(), rollout=path.join(home,'sessions','rollout-test-'+id+'.jsonl');
+    const client=originator.startsWith('pirten_');
+    const row={id,source:'vscode',originator,thread_source:client?originator:'user',archived:0,cwd,rollout_path:rollout,agent_path:null,attached_thread_parent_id:null,created_at:Math.floor(now/1000),updated_at:Math.floor(now/1000),model:'gpt-5.4',model_provider:'localmock',reasoning_effort:'high',project_id:null,history_mode:'paginated',name:label,title:label,first_user_message:'私人正文',sandbox_policy:'{"type":"disabled"}',approval_mode:'never',...overrides};
+    db.prepare('INSERT INTO threads VALUES('+Object.keys(row).map(()=>'?').join(',')+')').run(...Object.values(row));
+    const events=[
+      ['session_meta',{id,source:row.source,originator,cwd,history_mode:row.history_mode}],
+      ['event_msg',{type:'item_completed',thread_id:id,item:{type:'UserMessage',content:[{type:'text',text:row.first_user_message}]}}],
+      ['response_item',{type:'message',role:'user',content:[]}],
+      ['response_item',{type:'function_call'}],
+      ['token_usage_record',{thread_id:id,session_id:id,usage:{input_tokens:100,output_tokens:10,cached_input_tokens:80}}],
+      ['event_msg',{type:'task_complete',turn_id,error:{message:cap}}]
+    ];
+    fs.writeFileSync(rollout,events.map(([type,payload])=>JSON.stringify({timestamp:new Date(now).toISOString(),type,payload})+'\n').join(''));
+    return row;
+  }
+  return {home,cwd,db,cc,roots,now,add,file,storage};
+}
+
+test('desktop caps respect the root filter, VS Code never takes their children',t=>{
+  const f=fixture(t), a=f.add(), b=f.add('pirten_desktop'), v=f.add('codex_vscode'), c=f.add('pirten_handoff');
+  for(const change of [{agent_path:'/a'},{attached_thread_parent_id:a.id},{archived:1},{cwd:f.home},{thread_source:'subagent'}]) f.add(undefined,'忽略',change);
+  const scan=(roots,since=f.now-1)=>desk.failures(f.home,roots,since,f.now,new Map());
+  assert.deepEqual(scan(new Set()),[]);
+  assert.deepEqual(scan(f.roots,f.now+1),[]);
+  assert.deepEqual(scan(f.roots).map(r=>r.id).sort(),[a.id,b.id].sort());
+  assert.deepEqual(detect.recent(f.home,f.roots,f.now-1,f.now,new Map()).map(r=>r.id).sort(),[v.id,c.id].sort());
+  const [job]=scan(f.roots);
+  assert.ok(desk.current(f.home,f.roots,job,f.now-1));
+  fs.appendFileSync(job.rollout_path,JSON.stringify({type:'event_msg',payload:{type:'turn_aborted'}})+'\n');
+  assert.equal(!!desk.current(f.home,f.roots,job,f.now-1),false);
+});
+
+test('independent sessions group by a verified chain, never by project, title or last access',t=>{
+  const f=fixture(t),root=f.add(),other=f.add();
+  const next=(a,overrides={})=>f.add('pirten_desktop','后续',{first_user_message:'codex resume '+a.id,...overrides});
+  const second=next(root),third=next(second),different=next(other);
+  next(root,{attached_thread_parent_id:root.id});
+  next(root,{agent_path:'/worker'});
+  const elsewhere=next(root,{cwd:f.home});
+  const manual=f.add('codex_work_desktop','手动',{first_user_message:'codex resume '+root.id});
+  f.db.prepare('UPDATE threads SET updated_at=updated_at+10 WHERE id=?').run(second.id);
+  const rows=desk.list(f.home),latest=desk.latestRounds(rows);
+  assert.equal(rows.length,7);
+  assert.equal(latest.get(root.id).id,third.id);
+  assert.equal(latest.get(second.id).id,third.id);
+  assert.equal(latest.get(other.id).id,different.id);
+  assert.equal(latest.has(elsewhere.id),false);
+  assert.equal(latest.has(manual.id),false);
+  const tree=desk.taskTree(rows).filter(t=>t.rounds.length);
+  assert.equal(tree.length,2);
+  assert.deepEqual(tree.find(t=>t.id===root.id).rounds.map(r=>r.id),[second.id,third.id]);
+  assert.deepEqual(tree.find(t=>t.id===other.id).rounds.map(r=>r.id),[different.id]);
+});
+
+test('only a unique title follows automatically, manual choice resets when title changes',t=>{
+  const f=fixture(t),a=f.add(),b=f.add('codex_work_desktop','打包'),state={};
+  const select=title=>desk.select(desk.list(f.home),title,state);
+  assert.equal(select(' 修复构建 ').row.id,a.id);
+  f.add();
+  assert.equal(select('修复构建').row,undefined);
+  state.pin=a.id;
+  assert.equal(select('修复构建').row.id,a.id);
+  assert.equal(select('打包').row.id,b.id);
+  assert.equal(select('ChatGPT').row,undefined);
+  assert.equal(select('').row,undefined);
+  assert.equal(JSON.stringify(desk.list(f.home)).includes('私人正文'),false);
+});
+
+test('match only selected proxy traffic, show estimate, ignore imported rows and other projects',async t=>{
+  const f=fixture(t),a=f.add(),b=f.add(undefined,'其他',{cwd:f.home});
+  const add=(id,source)=>f.cc.prepare("insert into proxy_request_logs values(?,'codex',?,200,null,?,100,10,80,500,0.1)").run('codex_'+id,source,Math.floor(f.now/1000));
+  add(a.id,'proxy');add(a.id,'import');add(b.id,'proxy');
+  const r=await desk.reading(f,desk.list(f.home),a,{});
+  assert.deepEqual([r.calls,r.users,r.assistant,r.speed,r.hit,r.total,r.today],[1,1,0,20,80,'0.10','0.10']);
+  assert.equal((await desk.reading({...f,file:f.file+'.absent'},[],a,{})).calls,null);
+});
+
+test('desktop snapshot and its automatic child recover visible text only, not a different project',t=>{
+  const f=fixture(t),a=f.add(),b=f.add('pirten_desktop','第二轮',{first_user_message:'codex resume '+a.id});
+  const script=path.resolve(__dirname,'../../skills/resume-text-only/scripts/resume_text_only.py');
+  const run=cwd=>spawnSync('python',['-I','-X','utf8',script,b.id],{cwd,encoding:'utf8',env:{...process.env,CODEX_HOME:f.home,CODEX_THREAD_ID:randomUUID()}});
+  const result=run(f.cwd);
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).messages,[{role:'user',text:'私人正文'}]);
+  assert.notEqual(run(f.home).status,0);
+});
+
+test('75 independent continuations remain siblings and text recovery reaches the original task',t=>{
+  const f=fixture(t),root=f.add(),chain=[];
+  let prev=root;
+  for(let n=1;n<=75;n++){
+    const row=f.add('pirten_desktop','后续 '+n,{first_user_message:'codex resume '+prev.id});
+    fs.appendFileSync(row.rollout_path,JSON.stringify({type:'event_msg',payload:{type:'item_completed',
+      thread_id:row.id,item:{type:'AgentMessage',content:[{type:'text',text:'进展 '+n}]}}})+'\n');
+    chain.push(row.id);
+    prev=row;
+  }
+  const tree=desk.taskTree(desk.list(f.home));
+  assert.equal(tree.length,1);
+  assert.equal(tree[0].id,root.id);
+  assert.deepEqual(tree[0].rounds.map(r=>r.id),chain);
+  const script=path.resolve(__dirname,'../../skills/resume-text-only/scripts/resume_text_only.py');
+  const result=spawnSync('python',['-I','-X','utf8',script,prev.id],
+    {cwd:f.cwd,encoding:'utf8',env:{...process.env,CODEX_HOME:f.home,CODEX_THREAD_ID:randomUUID()}});
+  assert.equal(result.status,0,result.stderr);
+  const {messages}=JSON.parse(result.stdout);
+  assert.equal(messages.length,76);
+  assert.equal(messages[0].text,root.first_user_message);
+  assert.equal(messages.at(-1).text,'进展 75');
+});
+
+test('same cross-client claim prevents creation, even when enabled twice',async t=>{
+  const f=fixture(t);const a=f.add();
+  const [job]=desk.failures(f.home,f.roots,f.now-1,f.now,new Map());
+  handoff.claim(f.storage,a.id)({source:a.id,state:'claimed'});
+  const result=await desk.deliver({...f,since:f.now-1,active:()=>true},job);
+  assert.equal(result,undefined);
+  assert.equal(handoff.history(f.storage).length,1);
+  assert.equal(handoff.history(f.storage)[0].state,'claimed');
+});
+
+test('stopped or exhausted goals never submit a new desktop message',async t=>{
+  const f=fixture(t);
+  const db=new DatabaseSync(path.join(f.home,'goals_1.sqlite'));
+  db.exec('CREATE TABLE thread_goals(thread_id TEXT,goal_id TEXT,objective TEXT,status TEXT,token_budget INTEGER,tokens_used INTEGER,updated_at_ms INTEGER)');
+  const stopped=['paused','complete','blocked','budgetLimited','active'];
+  for(const state of stopped){
+    const r=f.add();
+    db.prepare("insert into thread_goals values(?,?,'do not relaunch',?,20,?,?)")
+      .run(r.id,randomUUID(),state,state==='active'?20:0,f.now-3000);
+  }
+  db.close();
+  for(const job of desk.failures(f.home,f.roots,f.now-1,f.now,new Map()))
+    await desk.deliver({...f,since:f.now-1,active:()=>true},job);
+  const history=handoff.history(f.storage);
+  assert.equal(history.length,5);
+  assert.ok(history.every(h=>!h.child && !h.delivered && !h.code));
+});
+
+test('manual recovery wins and a freshly capped child does not loop',async t=>{
+  const f=fixture(t),first=f.add(), second=f.add('pirten_desktop','新会话',{first_user_message:'codex resume '+first.id});
+  const [a,b]=[first,second].map(r=>desk.failures(f.home,f.roots,f.now-1,f.now,new Map()).find(j=>j.id===r.id));
+  const opts={...f,since:f.now-1,active:()=>true};
+  await desk.deliver(opts,a);
+  assert.equal(handoff.history(f.storage).length,0);
+  handoff.claim(f.storage,first.id)({time:f.now-5000,source:first.id,child:second.id,cwd:f.cwd});
+  await desk.deliver(opts,b);
+  assert.equal(handoff.history(f.storage)[0].child,undefined);
+  assert.match(handoff.history(f.storage)[0].state,/一分钟/);
+});
+
+test('source permission changes, a new input, a later stop and an abort all cancel delivery',async t=>{
+  const f=fixture(t);
+  for(let i=0;i<4;i++){
+    const a=f.add();
+    const job=desk.failures(f.home,f.roots,f.now-1,f.now,new Map()).find(r=>r.id===a.id);
+    const control=new AbortController();
+    if(i===0)f.db.prepare("update threads set approval_mode='on-request' where id=?").run(a.id);
+    if(i===1)fs.appendFileSync(a.rollout_path,JSON.stringify({type:'event_msg',payload:{type:'item_completed',item:{type:'UserMessage'}}})+'\n');
+    if(i===2)fs.appendFileSync(a.rollout_path,JSON.stringify({type:'event_msg',payload:{type:'thread_goal_cleared'}})+'\n');
+    if(i===3)control.abort();
+    await desk.deliver({...f,since:f.now-1,signal:control.signal,active:()=>true},job);
+  }
+  assert.equal(handoff.history(f.storage).length,0);
+});

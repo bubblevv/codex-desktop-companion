@@ -1,0 +1,15 @@
+/dist/
+/.lab/
+node_modules/
+__pycache__/
+*.py[cod]
+*.exe
+*.lnk
+*.sqlite*
+*.db
+*.log
+*.jsonl
+*.zip
+.env*
+monitor.json
+.vscode/

@@ -1,0 +1,192 @@
+'use strict';
+// Private stdin/stdout with the notification area app. No listeners on the network.
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {createInterface}=require('node:readline');
+const {setTimeout:wait}=require('node:timers/promises');
+const {execFileSync}=require('node:child_process');
+const desk=require('./core'),detect=require('../src/detect'),handoff=require('../src/handoff');
+const home=path.resolve(process.env.CODEX_HOME||path.join(os.homedir(),'.codex'));
+const file=path.join(os.homedir(),'.cc-switch','cc-switch.db');
+const storage=path.join(process.env.APPDATA||os.homedir(),'Code','User','globalStorage','paul-local.codex-pirten-full','handoffs');
+const state={},cache={},pending=new Map(),seen=new Map(),resumedAt=new Map();
+const readOnly=process.env.PIRTEN_DESKTOP_READONLY==='1';
+const settings=path.join(process.env.LOCALAPPDATA||os.homedir(),'Pirten','CodexCompanion','monitor.json');
+let globalEnabled=!readOnly,paused=new Set(),since=Date.now(),settingsError=false;
+let problem='',checkedBin=null,retryAt=0,scanError=false;
+const local=key=>/^[a-z]:\\/i.test(key);
+const roots={has:key=>globalEnabled && !problem && local(key) && !paused.has(key)};
+if(!readOnly){
+  try{
+    const saved=JSON.parse(fs.readFileSync(settings,'utf8'));
+    if(typeof saved.enabled!=='boolean'||!Array.isArray(saved.paused)||
+       !saved.paused.every(k=>typeof k==='string' && local(k)))throw Error();
+    paused=new Set(saved.paused.map(detect.key));
+    globalEnabled=saved.enabled;
+  }catch(e){
+    if(e.code!=='ENOENT'){globalEnabled=false;settingsError=true;problem='无法读取续接设置，已暂停。请检查 monitor.json。';}
+  }
+}
+let title='',visible=false,bin='',last=null,stop=false,working=false,need=false,lastScan=0;
+const send=msg=>process.stdout.write(JSON.stringify(msg)+'\n');
+const text=s=>String(s||'').replace(/[\r\n\t\0]+/g,' ').trim().slice(0,100);
+function warn(message){send({event:'notice',message:text(message)});}
+function report(message,child,source){
+  last={message,child,source};
+  send({event:'progress',...last});
+}
+function open(child){
+  if(!detect.idOK(child))throw Error('会话编号无效');
+  send({event:'open',child});
+}
+function ready(){
+  if(!bin || !fs.existsSync(bin))throw Error('请先打开 Windows 版 ChatGPT。');
+  const rel=path.join('skills','resume-text-only');
+  for(const part of ['scripts/resume_text_only.py','scripts/cap.json','SKILL.md']){
+    const installed=path.join(home,rel,part);
+    if(!fs.existsSync(installed)||!fs.readFileSync(installed).equals(fs.readFileSync(path.join(__dirname,'..',rel,part))))
+      throw Error('请先双击配套的“更新续接组件.cmd”，再开启续接。');
+  }
+  if(!fs.existsSync(path.join(home,'AGENTS.md')) || !fs.readFileSync(path.join(home,'AGENTS.md'),'utf8').includes('resume-text-only'))
+    throw Error('请先更新配套续接规则。');
+  try{
+    execFileSync('python',['-I','-c','import sys;sys.exit(sys.version_info<(3,10))'],{timeout:4000,windowsHide:true,stdio:'ignore'});
+  }catch{throw Error('续接需要 Python 3.10 或更新版本。');}
+}
+function cancel(key){
+  for(const task of pending.values())if(!key||task.key===key)task.control.abort();
+}
+function configure(enabled,key){
+  if(readOnly || settingsError || typeof enabled!=='boolean')throw Error('当前无法修改续接设置。');
+  if(key && (!globalEnabled || !local(key)))throw Error('请先开启总开关，并选择本机项目。');
+  const next=new Set(paused);
+  if(key){if(enabled)next.delete(key);else next.add(key);}
+  const master=key?globalEnabled:enabled;
+  const temp=settings+'.'+process.pid+'.tmp';
+  try{
+    fs.mkdirSync(path.dirname(settings),{recursive:true});
+    fs.writeFileSync(temp,JSON.stringify({enabled:master,paused:[...next]}),{flag:'wx'});
+    fs.renameSync(temp,settings);
+  }catch{
+    try{fs.unlinkSync(temp);}catch{}
+    throw Error('设置未保存，续接开关未变。请检查本地设置目录。');
+  }
+  paused=next;
+  globalEnabled=master;
+  if(!enabled)cancel(key);
+  if(key)resumedAt.set(key,Date.now());
+  else{
+    since=Date.now();resumedAt.clear();seen.clear();scanError=false;checkedBin=null;
+    checkReady();
+  }
+}
+function checkReady(){
+  if(!globalEnabled){checkedBin=bin;if(!settingsError)problem='';return;}
+  if(checkedBin===bin && Date.now()<retryAt)return;
+  const old=problem;
+  checkedBin=bin;
+  try{ready();problem='';}
+  catch(e){problem=text(e.message);}
+  retryAt=Date.now()+(problem?15000:60000);
+  if(problem!==old){
+    if(problem){cancel();if(bin)warn(problem);}
+    else{since=Date.now();seen.clear();}
+  }
+}
+async function handle(job){
+  const key=detect.key(job.cwd),start=Math.max(since,resumedAt.get(key)||0);
+  if(pending.has(job.id)||job.at<start||!roots.has(key))return;
+  const control=new AbortController(),signal=control.signal;
+  pending.set(job.id,{key,control});
+  try{
+    await wait(2500,undefined,{signal});
+    ready();
+    if(!fs.statSync(job.cwd).isDirectory())throw Error('找不到本地项目目录。');
+    const result=await desk.deliver({home,storage,roots:new Set([key]),since:start,bin,signal,
+      active:()=>!stop&&!signal.aborted&&!!bin&&roots.has(key),report,open},job);
+    if(result?.delivered)warn(result.goalOK?'已确认恢复命令送达。':'恢复命令已送达，请检查 Goal。');
+    else if(result || last?.source===job.id)warn(last?.message||'请检查续接记录。');
+  }catch(e){
+    if(!signal.aborted)warn('续接已停止。'+text(e.message)+' 请核对记录，避免重复发送。');
+  }finally{pending.delete(job.id);}
+}
+function scan(){
+  if(stop||!globalEnabled||problem||!bin||Date.now()-lastScan<2000)return;
+  lastScan=Date.now();
+  try{
+    for(const job of desk.failures(home,roots,since,lastScan,seen))void handle(job);
+    scanError=false;
+  }catch{
+    if(!scanError)warn('暂时无法读取本地会话，稍后自动重试。');
+    scanError=true;
+  }
+}
+function choice(r){
+  return {id:r.id,label:text(r.label)||'未命名会话',folder:path.basename(detect.plainPath(r.cwd))};
+}
+function monitor(){
+  return {globalEnabled,pausedCount:paused.size,problem,scanError,pending:pending.size};
+}
+function tree(){
+  return desk.taskTree(desk.list(home)).map(g=>({
+    ...choice(g),rounds:g.rounds.map(row=>({...choice(row),time:row.created_at?
+      new Date(row.created_at*1000).toLocaleString('sv-SE').slice(5,16):''}))
+  }));
+}
+async function refresh(){
+  if(working){need=true;return;}
+  working=true;
+  try{
+    do{
+      need=false;
+      const rows=desk.list(home);
+      const {row,mode}=desk.select(rows,title,state);
+      let reading={calls:null};
+      if(row && visible){
+        try{reading=await desk.reading({file,home},rows,row,cache);}
+        catch{reading.issue='代理记录暂时不可用';}
+      }
+      if(need && desk.select(rows,title,state).row?.id!==row?.id)continue;
+      const key=row && detect.key(row.cwd);
+      const latest=row && desk.latestRounds(rows).get(row.id);
+      const status={event:'status',mode,...(row?choice(row):{}),cwd:row?detect.plainPath(row.cwd):'',
+        ...monitor(),enabled:!!key && roots.has(key),local:!!key && local(key),latest:latest?.id,
+        choices:rows.slice(0,60).map(choice),last,...reading};
+      send(status);
+    }while(need);
+  }catch{send({event:'status',mode:'等待本地会话',enabled:false,...monitor(),choices:[],last});}
+  finally{working=false;}
+}
+function history(){
+  const entries=handoff.history(storage).filter(e=>e.desktop).slice(0,12);
+  if(entries.length)last={message:entries[0].state,child:entries[0].child,source:entries[0].source};
+  return entries.map(e=>({time:new Date(e.time).toLocaleString('zh-CN',{hour12:false}),
+    state:text(e.state),folder:path.basename(e.cwd||''),child:e.child,source:e.source}));
+}
+try{history();}catch{/* Can still run the meter without a handoff directory. */}
+const input=createInterface({input:process.stdin,crlfDelay:Infinity});
+input.on('line',line=>{
+  let m;
+  try{m=JSON.parse(line.replace(/^\uFEFF/,''));}catch{return;}
+  try{
+    if(m.op==='view'){
+      const initial=checkedBin===null,oldProblem=problem,oldError=scanError,oldTitle=title;
+      title=typeof m.title==='string'?m.title:'';
+      visible=!!m.visible;
+      bin=typeof m.bin==='string' && path.isAbsolute(m.bin) && path.basename(m.bin).toLowerCase()==='codex.exe'?m.bin:'';
+      checkReady();
+      scan();
+      if(!visible && !initial && oldProblem===problem && oldError===scanError && oldTitle===title)return;
+    }else if(m.op==='pin'){
+      state.pin=detect.idOK(m.id)?m.id:null;
+    }else if(m.op==='project'){
+      const row=desk.select(desk.list(home),title,state).row;
+      if(!row || row.id!==m.id || detect.plainPath(row.cwd)!==m.cwd)throw Error('会话已变化，请重新选择。');
+      configure(m.enabled,detect.key(row.cwd));
+    }else if(m.op==='global'){configure(m.enabled);}
+    else if(m.op==='tree'){send({event:'tree',items:tree()});return;}
+    else if(m.op==='history'){send({event:'history',items:history()});return;}
+    else return;
+    void refresh();
+  }catch(e){warn(e.message);}
+});
+input.on('close',()=>{stop=true;cancel();});

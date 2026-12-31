@@ -1,0 +1,13 @@
+{
+  "name": "codex-desktop-companion",
+  "version": "1.2.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test desktop/test/*.test.js",
+    "build": "python -X utf8 desktop/build.py --verify"
+  }
+}

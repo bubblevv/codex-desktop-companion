@@ -1,0 +1,187 @@
+'use strict';
+const fs=require('node:fs'), path=require('node:path');
+const {setTimeout:wait}=require('node:timers/promises');
+const meter=require('../counter/meter');
+const detect=require('../src/detect'), names=require('../src/names'), goals=require('../src/goals');
+const codex=require('../src/codex'), handoff=require('../src/handoff');
+
+const client='pirten_desktop';
+const clients=new Set(['codex_work_desktop','Codex Desktop',client]);
+const scope={
+  extra:', thread_source,sandbox_policy,approval_mode',
+  eligible(r,home,roots){
+    return detect.eligible(r,home,roots,clients) && path.isAbsolute(r.cwd) &&
+      (r.originator===client ? r.thread_source===client : r.thread_source==null || r.thread_source==='user');
+  },
+  unchanged(row,job){
+    return ['originator','thread_source','rollout_path','model','model_provider','project_id',
+      'history_mode','reasoning_effort','sandbox_policy','approval_mode'].every(k=>row[k]===job[k]);
+  }
+};
+function failures(home,roots,since,now,seen){
+  return roots.size===0?[]:detect.recent(home,roots,since,now,seen,scope);
+}
+function current(home,roots,job,since){return detect.current(home,roots,job,since,scope);}
+const clean=value=>String(value||'').replace(/\s+/g,' ').trim();
+
+function list(home){
+  const rows=detect.readDb(home,db=>db.prepare(
+    "SELECT id,cwd,source,originator,thread_source,archived,agent_path,attached_thread_parent_id,rollout_path,"+
+    "coalesce(nullif(name,''),CASE WHEN title<>first_user_message THEN title END) AS label,created_at,"+
+    "CASE WHEN originator='pirten_desktop' AND length(first_user_message)=49 "+
+    "AND substr(first_user_message,1,13)='codex resume ' THEN substr(first_user_message,14) END AS previous "+
+    "FROM threads WHERE archived=0 AND source='vscode' AND originator IN (?,?,?) "+
+    "ORDER BY updated_at DESC,id DESC").all(...clients));
+  return rows.filter(r=>r.cwd && scope.eligible(r,home,new Set([detect.key(r.cwd)])));
+}
+
+// The app creates independent sessions. Only the companion's exact resume
+// marker links them. Never group unrelated tasks by shared title or folder.
+function taskTree(rows){
+  const byId=new Map(rows.map(r=>[r.id,r])),groups=new Map(),edges=new Map();
+  for(const row of rows){
+    const parent=byId.get(row.previous);
+    if(!parent || row.id===parent.id || detect.key(parent.cwd)!==detect.key(row.cwd))continue;
+    // A parent may have just one automatic continuation. Ambiguity is safer
+    // as separate entries than opening the wrong thread from 'latest'.
+    edges.set(parent.id,edges.has(parent.id)?null:row);
+  }
+  const children=new Set([...edges.values()].filter(Boolean).map(r=>r.id));
+  for(const root of rows){
+    if(children.has(root.id))continue;
+    const rounds=[];
+    let row=root;
+    while((row=edges.get(row.id)))rounds.push(row);
+    const task={...root,rounds};
+    groups.set(root.id,task);
+    for(const r of rounds)groups.set(r.id,task);
+  }
+  // Preserve recent task order while keeping round numbers chronological.
+  return [...new Set(rows.map(r=>groups.get(r.id)).filter(Boolean))];
+}
+function latestRounds(rows){
+  const map=new Map();
+  for(const root of taskTree(rows)){
+    const last=root.rounds.at(-1);
+    if(!last)continue;
+    map.set(root.id,last);
+    for(const r of root.rounds)map.set(r.id,last);
+  }
+  return map;
+}
+
+function select(rows,title,state){
+  const value=clean(title);
+  if (state.title!==value) {state.title=value;state.pin=null;}
+  if (state.pin) {
+    const row=rows.find(r=>r.id===state.pin);
+    if(row)return {row,mode:'手动选择'};
+    state.pin=null;
+  }
+  const matches=value && !/^(?:ChatGPT|Codex)$/i.test(value) ? rows.filter(r=>clean(r.label)===value) : [];
+  if(matches.length===1)return {row:matches[0],mode:'自动跟随'};
+  return {mode:matches.length>1?'同名会话，请选择':'请选择会话'};
+}
+
+// An app-server may flush token_usage_record after the proxy commits its response.
+// Reuse a successful match until the request changes. Retry missed matches at most
+// every 4s, without ever assigning another thread's numbers to this one.
+async function reading({file,home},rows,row,cache){
+  const empty={calls:null};
+  if(!row || !fs.existsSync(file))return empty;
+  const [m]=meter.readCounts(file,[row.id]);
+  if(!m.attempts)return empty;
+  const result={calls:m.successes,empty:m.empty,cap:m.cap,
+    speed:m.speed==null?null:Math.round(m.speed*10)/10,hit:m.hit==null?null:Math.round(m.hit*100),
+    total:m.cost?.toFixed(2)};
+  try{
+    const same=rows.filter(r=>detect.key(r.cwd)===detect.key(row.cwd));
+    cache.spend??=meter.projectSpend(file);
+    result.today=cache.spend(same,row.id,m)?.toFixed(2);
+  }catch{/* An unavailable daily total should not blank the session. */}
+  if(m.latest){
+    const k=JSON.stringify([row.id,m.latest]);
+    if(cache.k!==k || Date.now()>=cache.retry){
+      cache.rounds=await meter.inputRounds(home,row,m.latest);
+      cache.k=k;cache.retry=cache.rounds?Infinity:Date.now()+4000;
+    }
+    const r=cache.rounds;
+    if(r)Object.assign(result,{users:r.users,assistant:r.assistant,branch:r.branch});
+  }
+  return result;
+}
+
+// Never silently convert a restricted workspace into an unrestricted one.
+// For profiles we cannot reproduce, fail closed and allow manual recovery.
+function profile(job){
+  const policy=JSON.parse(job.sandbox_policy);
+  const approvalPolicy=job.approval_mode;
+  if(!['never','on-request','untrusted','on-failure'].includes(approvalPolicy))
+    throw Error('无法确认审批设置，已停止');
+  const unrestricted=['disabled','danger-full-access'].includes(policy?.type);
+  if(!unrestricted && !['read-only','workspace-write'].includes(policy?.type))
+    throw Error('无法确认权限，已停止');
+  return {permissions:unrestricted?':danger-full-access':':read-only',approvalPolicy};
+}
+
+async function deliver(options,job){
+  const {home,roots,storage,since,active,signal,open}=options;
+  const valid=()=>!signal?.aborted && active() && current(home,roots,job,since) && !detect.resumed(home,job);
+  if(!valid())return;
+  const save=handoff.claim(storage,job.id);
+  if(!save)return;
+  const cwd=detect.plainPath(job.cwd);
+  let child;
+  function record(state,extra={}){
+    save({state,...extra});
+    options.report?.(state,child,job.id);
+  }
+  record('已识别会话上限',{source:job.id,cwd,turn:job.turnId,desktop:true});
+  try{
+    const entries=handoff.history(storage);
+    const prior=entries.find(h=>h.child===job.id);
+    if(prior && job.at-prior.time<60000){record('一分钟内再次触顶，已停止');return;}
+    const snapshot=goals.read(home,job.id);
+    const proposal=goals.plan(snapshot,job);
+    if(snapshot && !proposal.row){record(proposal.note);return;}
+    const stillValid=()=>{
+      if(!valid())return false;
+      const latest=goals.read(home,job.id);
+      return snapshot?goals.sameSource(latest,snapshot):!latest;
+    };
+    if(!stillValid())return record('来源已变化，已停止');
+    const series=names.series(home,job,entries);
+    const opts={bin:options.bin,cwd,home,signal,client,profile:profile(job)};
+    child=await codex.create(opts,job,series);
+    record('已创建独立续接会话',{child,round:series.round+1});
+    const safe=()=>stillValid() && goals.related(home,job,child,false,client);
+    if(!safe())return record('会话状态发生变化，未发送');
+    if(proposal.row){
+      await codex.session(opts,call=>goals.bind(call,child,proposal,false,safe));
+      record('已绑定并读回剩余 Goal',{goalState:'active'});
+    }
+    const ready=()=>safe() && (proposal.row?goals.verified(home,child,proposal):!goals.read(home,child));
+    if(!ready())return record('目标或会话已变化，未发送');
+    const messageId=await codex.enqueue(opts,job.id,child);
+    record('恢复消息已排队');
+    if(!ready() || !await codex.stillQueued(opts,job.id,child,messageId) || !ready())
+      return record('状态已变化，检查原队列，勿重复发送');
+    await open(child);
+    record('已请求桌面端打开新会话');
+    for(let i=0;i<=45;i++){
+      if(detect.started(home,job,child)){
+        const goalOK=!proposal.row || goals.verified(home,child,proposal);
+        record(goalOK?'已确认送达'+(proposal.row?'，Goal 已核实':''):'已送达，请核对 Goal',{delivered:true,goalOK});
+        try{await codex.syncTitle(opts,job.id,child,names.label(series,1));}catch{/* Delivery is final. */}
+        return {child,delivered:true,goalOK};
+      }
+      if(i<45)await wait(1000,undefined,{signal});
+    }
+    record('未确认送达，请打开新对话核对队列');
+    return {child,delivered:false};
+  }catch(e){
+    record(signal?.aborted?'已暂停，请核对已有队列':'续接未完成，请核对记录',{code:e.code||'handoff'});
+    throw e;
+  }
+}
+module.exports={list,select,taskTree,latestRounds,failures,current,reading,deliver,profile,client};

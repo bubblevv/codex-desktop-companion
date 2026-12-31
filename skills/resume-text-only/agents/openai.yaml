@@ -1,0 +1,6 @@
+interface:
+  display_name: "纯文本续接"
+  short_description: "恢复 Codex 或 Claude Code 纯文本对话，核对同项目 Codex 续接的 Goal 状态"
+  default_prompt: "使用 $resume-text-only 从我提供的恢复命令读取纯文本上下文，接着完成上次未完成的工作。"
+policy:
+  allow_implicit_invocation: true
