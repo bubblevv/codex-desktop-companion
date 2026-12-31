@@ -9,7 +9,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.2.4'
+VERSION = '1.2.5'
 NAME = 'Codex-Desktop-Companion-' + VERSION
 FILES = [
     'package.json','desktop/core.js','desktop/service.js','desktop/README.md',

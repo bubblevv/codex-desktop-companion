@@ -99,6 +99,30 @@ test('default monitoring covers other projects, survives restarts and respects i
     assert.equal((await send(view())).pending,0);
     assert.equal((await send({op:'tree'})).items.length,3);
   });
+  const b=add('同名项目');
+  db.prepare('UPDATE threads SET name=?, title=? WHERE id=?').run('测试项目','测试项目',b.id);
+  const globalState=new DatabaseSync(path.join(home,'.codex-global-state.sqlite'));
+  try{
+    globalState.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)");
+    const navigate=id=>globalState.prepare("INSERT OR REPLACE INTO settings VALUES('desktop-last-route-v1',?)")
+      .run(JSON.stringify({route:'/local/'+id}));
+    await run(async send=>{
+      navigate(a.id);
+      const first=await send(view());
+      assert.equal(first.byId,true);
+      assert.equal(first.id,a.id);
+      assert.equal((await send({op:'pin',id:a.id})).mode,'手动选择');
+      navigate(b.id);
+      const next=await send(view());
+      assert.equal(next.mode,'自动跟随');
+      assert.equal(next.id,b.id);
+      navigate(a.id);
+      assert.equal((await send({op:'project',...b,enabled:false})).event,'notice');
+      navigate(b.id);
+      assert.equal((await send(view())).enabled,true);
+      assert.equal((await send({...view(),multiple:true})).id,undefined);
+    });
+  }finally{globalState.close();}
   const prefs=path.join(home,'Pirten','CodexCompanion','monitor.json');
   fs.writeFileSync(prefs,'invalid settings');
   await run(async send=>{

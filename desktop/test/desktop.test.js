@@ -94,6 +94,87 @@ test('only a unique title follows automatically, manual choice resets when title
   assert.equal(JSON.stringify(desk.list(f.home)).includes('私人正文'),false);
 });
 
+test('follow the local route across duplicate titles and release a pin on navigation',t=>{
+  let g;
+  t.after(()=>g?.close());
+  const f=fixture(t),a=f.add(),b=f.add(),c=f.add(undefined,'打包'),state={};
+  const rows=desk.list(f.home);
+  const select=(title=a.name,window='1',multiple=false)=>desk.select(rows,title,state,desk.route(f.home),window,multiple);
+  assert.equal(select().row,undefined);
+  g=new DatabaseSync(path.join(f.home,'.codex-global-state.sqlite'));
+  g.exec('CREATE TABLE settings(scope TEXT,key TEXT,value TEXT)');
+  const put=(route,scope='owner')=>g.prepare("INSERT INTO settings VALUES(?,'desktop-last-route-v1',?)").run(scope,JSON.stringify(route));
+  const set=route=>{g.exec('DELETE FROM settings');put(route);};
+  set('/local/'+a.id);
+  assert.equal(select().row.id,a.id);
+  state.pin=c.id;
+  assert.equal(select().row.id,c.id);
+  set({route:'/local/'+b.id,row:{sidebarThreadLocationId:'pinned:'+a.id}});
+  assert.equal(select().row.id,b.id);
+  assert.equal(state.pin,null);
+  assert.equal(select(c.name).row,undefined); // window title and route still disagree
+  assert.equal(select(a.name,'1',true).row,undefined); // global route may belong to another window
+  state.pin=a.id;
+  assert.equal(select(a.name,'1',true).row.id,a.id);
+  assert.equal(select(a.name,'2',true).row,undefined);
+  set('/local/'+randomUUID());
+  assert.equal(select(c.name).row,undefined);
+  for(const route of ['/settings','/remote/'+a.id,'/local/'+a.id+'/other',{row:{id:a.id}}]){
+    set(route);
+    assert.equal(select(c.name).row,undefined);
+  }
+  set('/local/'+a.id);put('/local/'+b.id,'other');
+  assert.equal(select().row,undefined);
+  g.exec('DELETE FROM settings');
+  assert.equal(select(c.name).row.id,c.id);
+});
+
+test('split shared calls, keep main rounds after late agents and leave zero or ambiguous usage separate',async t=>{
+  const f=fixture(t),root=f.add(),agent=f.add(undefined,'代理',{agent_path:'/a'}),nested=f.add(undefined,'代理',{agent_path:'/b'});
+  f.db.exec('CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT)');
+  const edge=f.db.prepare('INSERT INTO thread_spawn_edges VALUES(?,?)');
+  edge.run(root.id,agent.id);edge.run(agent.id,nested.id);
+  const proxy=(input,at=1)=>f.cc.prepare("INSERT INTO proxy_request_logs VALUES(?,'codex','proxy',200,null,?,?,?,?,500,0)").run(
+    'codex_'+root.id,at,input,input?10:0,input?80:0);
+  const record=(thread,input,session=root.id)=>{
+    const events=[['response_item',{type:'message',role:'user'}],['response_item',{type:'function_call'}],
+      ['token_usage_record',{thread_id:thread.id,session_id:session,usage:{input_tokens:input,output_tokens:10,cached_input_tokens:80}}]];
+    fs.appendFileSync(thread.rollout_path,events.map(([type,payload])=>JSON.stringify({timestamp:'now',type,payload})+'\n').join(''));
+  };
+  for(const thread of [agent,nested])fs.truncateSync(thread.rollout_path);
+  record(agent,200);record(agent,300);record(nested,400);
+  proxy(100);proxy(200,2);proxy(300,3);proxy(400,4);proxy(0,5);
+  const cache={},read=()=>desk.reading(f,desk.list(f.home),root,cache);
+  const values=async()=>{
+    const r=await read();
+    return [r.calls,r.mainCalls,r.agentCalls,r.empty,r.unknownCalls,r.users,r.assistant];
+  };
+  assert.deepEqual(await values(),[5,1,3,1,0,1,0]);
+  proxy(400,4); // a same-second tie and a repeated signature
+  assert.deepEqual(await values(),[6,1,2,1,2,1,0]);
+  record(nested,500,randomUUID());proxy(500,6);
+  assert.deepEqual(await values(),[7,1,2,1,3,1,0]);
+  fs.unlinkSync(agent.rollout_path);
+  proxy(600,7);
+  assert.deepEqual(await values(),[8,1,0,1,6,1,0]);
+  record(root,600);cache.retry=0;
+  assert.deepEqual(await values(),[8,2,0,1,5,2,1]);
+  fs.appendFileSync(root.rollout_path,JSON.stringify({timestamp:'now',type:'compacted'})+'\n');
+  record(root,700);proxy(700,8);
+  assert.deepEqual(await values(),[9,3,0,1,5,undefined,undefined]);
+});
+
+test('a signature present in both histories cannot be assigned to either side',async t=>{
+  const f=fixture(t),root=f.add(),child=f.add(undefined,'代理',{agent_path:'/sub'});
+  f.db.exec('CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT)');
+  f.db.prepare('INSERT INTO thread_spawn_edges VALUES(?,?)').run(root.id,child.id);
+  const log=fs.readFileSync(child.rollout_path,'utf8').replace('"session_id":"'+child.id+'"','"session_id":"'+root.id+'"');
+  fs.writeFileSync(child.rollout_path,log);
+  f.cc.prepare("INSERT INTO proxy_request_logs VALUES(?,'codex','proxy',200,null,1,100,10,80,500,0)").run('codex_'+root.id);
+  const r=await desk.reading(f,desk.list(f.home),root,{});
+  assert.deepEqual([r.mainCalls,r.agentCalls,r.unknownCalls,r.assistant],[0,0,1,undefined]);
+});
+
 test('match only selected proxy traffic, show estimate, ignore imported rows and other projects',async t=>{
   const f=fixture(t),a=f.add(),b=f.add(undefined,'其他',{cwd:f.home});
   const add=(id,source)=>f.cc.prepare("insert into proxy_request_logs values(?,'codex',?,200,null,?,100,10,80,500,0.1)").run('codex_'+id,source,Math.floor(f.now/1000));

@@ -78,10 +78,10 @@ namespace Pirten {
       list.Add(new ToolStripSeparator());
       if(snapshot.id!=null){
         Entry(list,Cut(snapshot.label,30)+"    "+snapshot.id.Substring(28),null);
-        Entry(list,Cut(snapshot.folder,20)+"    "+snapshot.mode,null);
-        Entry(list,"成功 "+Num(snapshot.calls)+" 次     "+(snapshot.branch?"子代理":"")+"估算用户 "+Num(snapshot.users)+" 轮 / 助手 "+Num(snapshot.assistant)+" 轮",null);
+        Entry(list,Cut(snapshot.folder,20)+"    "+MatchMode(snapshot),null);
+        Entry(list,CallSummary(snapshot),null);
+        Entry(list,"主会话估算    用户 "+Num(snapshot.users)+" 轮 / 助手 "+Num(snapshot.assistant)+" 轮",null);
         Entry(list,Speed(snapshot)+" tok/s     命中 "+Percent(snapshot)+"     本次 "+Money(snapshot.total)+"     今日 "+Money(snapshot.today),null);
-        if(snapshot.empty>0)Entry(list,"其中零用量 "+snapshot.empty+" 次",null);
       }else Entry(list,snapshot.mode??"等待桌面端",null);
       list.Add(new ToolStripSeparator());
       var choose=Entry(list,"选择会话",null);choose.Enabled=true;

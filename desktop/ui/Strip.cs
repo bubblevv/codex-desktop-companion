@@ -106,12 +106,20 @@ namespace Pirten {
       try{Process.Start(new ProcessStartInfo(Desktop.Link(child)){UseShellExecute=true});}
       catch{Notify("无法打开会话链接。请在 ChatGPT 中核对已排队的对话，勿重复发送。");}
     }
+    static string MatchMode(Status s){
+      return s.byId?"按会话 ID 跟随":s.mode=="自动跟随"?"按唯一标题跟随":s.mode;
+    }
+    static string CallSummary(Status s){
+      if(!s.calls.HasValue)return "暂无成功请求记录";
+      return "成功 "+s.calls+" 次    主会话 "+Num(s.mainCalls)+"    子代理 "+Num(s.agentCalls)+
+        (s.empty>0?"    零用量 "+s.empty:"")+(s.unknownCalls>0?"    未归属 "+s.unknownCalls:"");
+    }
     void UpdateTip(){
       string value=status.id==null?status.mode:""+status.label+"  ·  "+status.id.Substring(28)+"\n"+
-        status.folder+"  /  "+status.mode+"\n成功 "+Num(status.calls)+" 次    "+(status.branch?"子代理":"")+
-        "估算用户 "+Num(status.users)+" 轮，助手 "+Num(status.assistant)+" 轮\n"+
+        status.folder+"  /  "+MatchMode(status)+"\n"+CallSummary(status)+
+        "\n主会话估算    用户 "+Num(status.users)+" 轮，助手 "+Num(status.assistant)+" 轮\n"+
         Speed(status)+" tok/s    命中 "+Percent(status)+"    会话 "+Money(status.total)+"    今日 "+Money(status.today)+
-        "\n次数按 CC Switch 成功记录统计，轮次包含上下文与工具步骤。";
+        "\n成功次数含共享调用。主会话轮次包含上下文与工具步骤。";
       value+="\n"+(!String.IsNullOrEmpty(status.problem)?status.problem:
         !status.globalEnabled?"全部项目已暂停":status.id==null?"自动续接总开关已开启":
         status.enabled?"本项目自动续接已开启":"本项目自动续接已暂停");
@@ -167,7 +175,8 @@ namespace Pirten {
       }
       if(now>=nextSend){
         nextSend=now.AddMilliseconds(front?1050:2300);
-        Send(new{op="view",bin=bin,title=title,visible=front && !hidden});
+        Send(new{op="view",bin=bin,title=title,visible=front && !hidden,
+          windowId=target.ToString(),multiple=Desktop.Multiple(target)});
       }
     }
     async void Probe(IntPtr hwnd){

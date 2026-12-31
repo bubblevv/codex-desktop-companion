@@ -64,7 +64,10 @@ function fixture(t){
 }
 test('redact before paging, goal output, excerpts, manual stdout and file exports',t=>{
   const {home,db,thread,run}=fixture(t),id=randomUUID();
-  thread(id,[...normal,...samples,'密码=never-visible '+ 'z'.repeat(10500)]);
+  // Sensitive text can collapse to a single marker. Keep enough ordinary
+  // text for two pages even when the entire last message is masked.
+  thread(id,[...normal,...samples,'用于分页的普通正文。'.repeat(1200),
+    '密码=never-visible '+ 'z'.repeat(10500)]);
   db.prepare('INSERT INTO thread_goals VALUES(?,?,?,?,?,?,?,?)').run(id,randomUUID(),'修复 密码=never-visible','active',4000,1500,1,100);
   const result=run(id),page2=run(id,'--page','2'),legacy=run('codex resume '+id,'--stdout');
   const file=path.join(home,'export.md'),saved=run('codex resume '+id,'--out',file);

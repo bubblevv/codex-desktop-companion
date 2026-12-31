@@ -18,9 +18,9 @@ namespace Pirten {
   }
   public class Status : Item {
     public string mode, cwd, issue, total, today, cap;
-    public int? calls, users, assistant, hit, empty;
+    public int? calls, mainCalls, agentCalls, unknownCalls, users, assistant, hit, empty;
     public double? speed;
-    public bool enabled, branch, scanError,globalEnabled,local;
+    public bool enabled, byId, scanError,globalEnabled,local;
     public int pausedCount,pending;
     public string latest,problem;
     public string @event;
@@ -35,6 +35,10 @@ namespace Pirten {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RectangleCoords rect);
     [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    delegate bool Visitor(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visitor visit,IntPtr data);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder name,int size);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,int flags);
@@ -67,6 +71,20 @@ namespace Pirten {
         }
       }
       return IntPtr.Zero;
+    }
+    // Electron can share one process and one last-route setting across windows.
+    public static bool Multiple(IntPtr hwnd){
+      int owner;
+      if(hwnd==IntPtr.Zero || GetWindowThreadProcessId(hwnd,out owner)==0)return true;
+      return !EnumWindows((other,data)=>{
+        if(other==hwnd || !IsWindowVisible(other) || GetWindow(other,4)!=IntPtr.Zero)return true;
+        int pid;
+        GetWindowThreadProcessId(other,out pid);
+        if(pid!=owner)return true;
+        var name=new StringBuilder(128);
+        GetClassName(other,name,name.Capacity);
+        return name.ToString()!="Chrome_WidgetWin_1";
+      },IntPtr.Zero);
     }
     public static string Title(IntPtr hwnd){
       // Only the host's main document name. Never collect text, edit controls or embedded pages.
@@ -181,13 +199,14 @@ namespace Pirten {
       Status result=null;
       using(var ready=new ManualResetEventSlim(false))
       using(var service=new Host(s=>{result=s;ready.Set();},true)){
-        service.Send(new {op="view",title=title,visible=true,bin=bin});
+        service.Send(new {op="view",title=title,visible=true,bin=bin,windowId=hwnd.ToString(),multiple=Desktop.Multiple(hwnd)});
         ready.Wait(10000);
       }
       bool fits=Strip.Preview(output);
       File.WriteAllText(output+".json",new JavaScriptSerializer().Serialize(new{
         detected=hwnd!=IntPtr.Zero, titled=title.Length>0,transport=result!=null, fits=fits,
-        matched=result!=null && result.id!=null, current=result!=null && result.id!=null &&
+        matched=result!=null && result.id!=null, byId=result!=null && result.byId,
+        current=result!=null && result.id!=null &&
           result.id==Environment.GetEnvironmentVariable("CODEX_THREAD_ID"),
         hasUsage=result!=null && result.calls.HasValue, hasRounds=result!=null && result.assistant.HasValue
       }),new UTF8Encoding(false));

@@ -83,7 +83,7 @@ function sessionIndex(db) {
     ? 'INDEXED BY idx_request_logs_session ' : '';
 }
 
-function readCounts(file,ids,now=Date.now()) {
+function readCounts(file,ids,now=Date.now(),{includeUsage=false}={}) {
   if (!ids.length) return [];
   const [from,until]=localDay(now);
   const db=new DatabaseSync(file,{readOnly:true,allowExtension:false});
@@ -105,6 +105,7 @@ function readCounts(file,ids,now=Date.now()) {
     return ids.map(id=>{
       if (!idOK(id)) throw Error('会话编号无效');
       let successes=0, empty=0, attempts=0, cap, capAt=-Infinity, latest, cost=0, today=0;
+      const usage=includeUsage?[]:undefined;
       let input=0, cached=0, output=0, complete=true, tied=false;
       for (const r of query.all('codex_'+id)) {
         attempts++;
@@ -126,6 +127,8 @@ function readCounts(file,ids,now=Date.now()) {
           empty++;
           continue;
         }
+        if(usage && r.input_tokens>0 && r.output_tokens>0)
+          usage.push([r.input_tokens,r.output_tokens,r.cache_read_tokens]);
         if (!latest || r.created_at>=latest.created_at) {
           tied=latest?.created_at===r.created_at;
           latest=r;
@@ -147,6 +150,7 @@ function readCounts(file,ids,now=Date.now()) {
         ? {at:latest.created_at,input:latest.input_tokens,output:latest.output_tokens,
            cached:latest.cache_read_tokens} : undefined;
       return {successes,empty,attempts,cap,speed,input,cached,output,latest:match,
+        ...(usage?{usage}:{}),
         hit:complete && input>0 && cached<=input ? cached/input : undefined,
         cost:successes && Number.isFinite(cost) ? cost : undefined,
         today:columns.has('created_at') && columns.has('total_cost_usd') ? today : undefined};

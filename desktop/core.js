@@ -1,7 +1,9 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path');
+const {DatabaseSync}=require('node:sqlite');
 const {setTimeout:wait}=require('node:timers/promises');
 const meter=require('../counter/meter');
+const {sessionBreakdown}=require('../counter/rounds');
 const detect=require('../src/detect'), names=require('../src/names'), goals=require('../src/goals');
 const codex=require('../src/codex'), handoff=require('../src/handoff');
 
@@ -70,15 +72,45 @@ function latestRounds(rows){
   return map;
 }
 
-function select(rows,title,state){
+// The desktop stores either a JSON string or a navigation object. Sidebar
+// location IDs may be unrelated to the open thread, even for pinned rows.
+// undefined = no route support, null = known but not a unique local thread.
+function route(home){
+  const file=path.join(home,'.codex-global-state.sqlite');
+  if(!fs.existsSync(file))return;
+  let db;
+  try{
+    db=new DatabaseSync(file,{readOnly:true,allowExtension:false});
+    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=50');
+    const values=db.prepare("SELECT value FROM settings WHERE key='desktop-last-route-v1' LIMIT 2").all();
+    if(!values.length)return;
+    if(values.length!==1)return null;
+    const value=JSON.parse(values[0].value);
+    const url=typeof value==='string'?value:value?.route;
+    const id=typeof url==='string' && url.startsWith('/local/') && url.slice(7);
+    return detect.idOK(id)?id.toLowerCase():null;
+  }catch{return null;}
+  finally{db?.close();}
+}
+
+function select(rows,title,state,routeId,window='',multiple=false){
   const value=clean(title);
-  if (state.title!==value) {state.title=value;state.pin=null;}
+  if(state.title!==value || state.routeId!==routeId || state.window!==window || state.multiple!==multiple){
+    Object.assign(state,{title:value,routeId,window,multiple,pin:null});
+  }
   if (state.pin) {
     const row=rows.find(r=>r.id===state.pin);
     if(row)return {row,mode:'手动选择'};
     state.pin=null;
   }
-  const matches=value && !/^(?:ChatGPT|Codex)$/i.test(value) ? rows.filter(r=>clean(r.label)===value) : [];
+  const named=value && !/^(?:ChatGPT|Codex)$/i.test(value);
+  // The last route is app-wide. A second window must not borrow it.
+  if(!multiple && routeId!==undefined){
+    const row=routeId && rows.find(r=>r.id===routeId);
+    if(!row || (named && row.label && clean(row.label)!==value))return {mode:'请选择会话'};
+    return {row,mode:'自动跟随',byId:true};
+  }
+  const matches=named ? rows.filter(r=>clean(r.label)===value) : [];
   if(matches.length===1)return {row:matches[0],mode:'自动跟随'};
   return {mode:matches.length>1?'同名会话，请选择':'请选择会话'};
 }
@@ -89,7 +121,7 @@ function select(rows,title,state){
 async function reading({file,home},rows,row,cache){
   const empty={calls:null};
   if(!row || !fs.existsSync(file))return empty;
-  const [m]=meter.readCounts(file,[row.id]);
+  const [m]=meter.readCounts(file,[row.id],Date.now(),{includeUsage:true});
   if(!m.attempts)return empty;
   const result={calls:m.successes,empty:m.empty,cap:m.cap,
     speed:m.speed==null?null:Math.round(m.speed*10)/10,hit:m.hit==null?null:Math.round(m.hit*100),
@@ -99,15 +131,19 @@ async function reading({file,home},rows,row,cache){
     cache.spend??=meter.projectSpend(file);
     result.today=cache.spend(same,row.id,m)?.toFixed(2);
   }catch{/* An unavailable daily total should not blank the session. */}
-  if(m.latest){
-    const k=JSON.stringify([row.id,m.latest]);
+  if(m.successes){
+    // Compaction and rollback can change the input estimate without a new 2xx.
+    let modified;
+    try{modified=fs.statSync(row.rollout_path).mtimeMs;}catch{}
+    const k=JSON.stringify([row.id,modified,m.successes,m.empty,m.usage]);
     if(cache.k!==k || Date.now()>=cache.retry){
-      cache.rounds=await meter.inputRounds(home,row,m.latest);
-      cache.k=k;cache.retry=cache.rounds?Infinity:Date.now()+4000;
+      const r=await sessionBreakdown(home,row,m.usage);
+      r.unknownCalls=m.successes-m.empty-r.mainCalls-r.agentCalls;
+      cache.rounds=r;cache.k=k;
+      cache.retry=r.unknownCalls>0?Date.now()+4000:Infinity;
     }
-    const r=cache.rounds;
-    if(r)Object.assign(result,{users:r.users,assistant:r.assistant,branch:r.branch});
-  }
+    Object.assign(result,cache.rounds);
+  }else Object.assign(result,{mainCalls:0,agentCalls:0,unknownCalls:0});
   return result;
 }
 
@@ -184,4 +220,4 @@ async function deliver(options,job){
     throw e;
   }
 }
-module.exports={list,select,taskTree,latestRounds,failures,current,reading,deliver,profile,client};
+module.exports={list,route,select,taskTree,latestRounds,failures,current,reading,deliver,profile,client};

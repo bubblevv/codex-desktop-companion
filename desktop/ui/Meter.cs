@@ -81,16 +81,17 @@ namespace Pirten {
             center(caption,y,11,Muted,false);
             center(value,y+21,px,ink,true);
           };
-          metric(s.mode=="手动选择"?"成功·固定":"成功次数",Num(s.calls),47,accent,19);
+          metric(s.mode=="手动选择"?"成功·固定":"成功次数",Num(s.calls),43,accent,18);
           int left=Px(d,11);
           int bar=w-2*left;
           using(var fill=new SolidBrush(accent))
           using(var track=new SolidBrush(Rule)){
-            g.FillRectangle(track,left,Px(d,86),bar,Px(d,2));
-            g.FillRectangle(fill,left,Px(d,86),Math.Min(100,s.calls.Value)*bar/100,Px(d,2));
+            g.FillRectangle(track,left,Px(d,79),bar,Px(d,2));
+            g.FillRectangle(fill,left,Px(d,79),Math.Min(100,s.calls.Value)*bar/100,Px(d,2));
           }
-          metric(s.branch?"子用户轮":"用户轮",Num(s.users),104,Ink,17);
-          metric(s.branch?"子助手轮":"助手轮",Num(s.assistant),150,Ink,17);
+          center("主"+Num(s.mainCalls)+"  子"+Num(s.agentCalls),94,11,Ink,true);
+          metric("用户轮",Num(s.users),114,Ink,17);
+          metric("助手轮",Num(s.assistant),155,Ink,17);
           if(!small){
             line(193);
             metric("tok/s",Speed(s),210,Ink,15);
@@ -113,9 +114,9 @@ namespace Pirten {
     }
     public static bool Preview(string file){
       var samples=new[]{
-        new Status{id="demo",calls=48,users=4,assistant=47,speed=33.9,hit=96,total="2.41",enabled=true},
-        new Status{id="demo",calls=92,users=6,assistant=91,enabled=true},
-        new Status{id="demo",calls=100,users=10,assistant=101,enabled=true,pending=1},
+        new Status{id="demo",calls=48,mainCalls=36,agentCalls=12,users=4,assistant=35,speed=33.9,hit=96,total="2.41",enabled=true},
+        new Status{id="demo",calls=92,mainCalls=64,agentCalls=28,users=6,assistant=63,enabled=true},
+        new Status{id="demo",calls=100,mainCalls=100,agentCalls=0,users=10,assistant=101,enabled=true,pending=1},
         new Status{mode="同名会话，请选择"}
       };
       bool fits=true;

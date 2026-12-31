@@ -28,6 +28,10 @@ if(!readOnly){
   }
 }
 let title='',visible=false,bin='',last=null,stop=false,working=false,need=false,lastScan=0;
+let windowId='',multiple=false;
+function selection(rows){
+  return desk.select(rows,title,state,bin?desk.route(home):undefined,windowId,multiple);
+}
 const send=msg=>{
   const packet=redactValue(msg);
   // cwd identifies a project when the UI changes its local monitoring setting.
@@ -149,16 +153,22 @@ async function refresh(){
     do{
       need=false;
       const rows=desk.list(home);
-      const {row,mode}=desk.select(rows,title,state);
+      const {row,mode,byId}=selection(rows);
       let reading={calls:null};
       if(row && visible){
         try{reading=await desk.reading({file,home},rows,row,cache);}
         catch{reading.issue='代理记录暂时不可用';}
       }
-      if(need && desk.select(rows,title,state).row?.id!==row?.id)continue;
+      if(row && visible){
+        const current=selection(rows);
+        if(current.row?.id!==row.id || current.mode!==mode || current.byId!==byId){
+          need=true;
+          continue;
+        }
+      }else if(need)continue;
       const key=row && detect.key(row.cwd);
       const latest=row && desk.latestRounds(rows).get(row.id);
-      const status={event:'status',mode,...(row?choice(row):{}),cwd:row?detect.plainPath(row.cwd):'',
+      const status={event:'status',mode,byId,...(row?choice(row):{}),cwd:row?detect.plainPath(row.cwd):'',
         ...monitor(),enabled:!!key && roots.has(key),local:!!key && local(key),latest:latest?.id,
         choices:rows.slice(0,60).map(choice),last,...reading};
       send(status);
@@ -181,6 +191,8 @@ input.on('line',line=>{
     if(m.op==='view'){
       const initial=checkedBin===null,oldProblem=problem,oldError=scanError,oldTitle=title;
       title=typeof m.title==='string'?m.title:'';
+      windowId=typeof m.windowId==='string'?m.windowId:'';
+      multiple=m.multiple===true;
       visible=!!m.visible;
       bin=typeof m.bin==='string' && path.isAbsolute(m.bin) && path.basename(m.bin).toLowerCase()==='codex.exe'?m.bin:'';
       checkReady();
@@ -189,7 +201,7 @@ input.on('line',line=>{
     }else if(m.op==='pin'){
       state.pin=detect.idOK(m.id)?m.id:null;
     }else if(m.op==='project'){
-      const row=desk.select(desk.list(home),title,state).row;
+      const row=selection(desk.list(home)).row;
       if(!row || row.id!==m.id || detect.plainPath(row.cwd)!==m.cwd)throw Error('会话已变化，请重新选择。');
       configure(m.enabled,detect.key(row.cwd));
     }else if(m.op==='global'){configure(m.enabled);}
