@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = Path('skills/resume-text-only')
 FILES = [SKILL / name for name in ('SKILL.md', 'agents/openai.yaml', 'scripts/cap.json',
+                                  'scripts/privacy.py', 'scripts/privacy_rules.json',
+                                  'scripts/safe_output.py',
                                   'scripts/resume_legacy.py', 'scripts/resume_text_only.py')]
 RULE = Path('rules/resume-text-only.md')
 BEGIN = '<!-- codex-pirten-full:resume-text-only:start -->'

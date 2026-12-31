@@ -45,7 +45,11 @@ async function session(options, action) {
     }
     const handler = pending.get(m.id);
     if (!handler) return;
-    if (m.error) handler.fail(Error(handler.method + ' 失败 (' + m.error.code + ')'));
+    if (m.error) {
+      // JSON-RPC error codes are integers. Do not echo arbitrary server text.
+      const code=Number.isSafeInteger(m.error.code)?m.error.code:'unknown';
+      handler.fail(Error(handler.method + ' 失败 (' + code + ')'));
+    }
     else handler.ok(m.result);
   });
   function call(method, params) {

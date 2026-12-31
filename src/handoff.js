@@ -7,6 +7,7 @@ const detect = require('./detect');
 const codex = require('./codex');
 const names = require('./names');
 const goals = require('./goals');
+const {redact} = require('./privacy');
 
 function claim(storage, id) {
   if (!detect.idOK(id)) throw Error('原会话编号无效');
@@ -14,7 +15,12 @@ function claim(storage, id) {
   const file = path.join(storage, id + '.jsonl');
   try { fs.writeFileSync(file,'',{flag:'wx'}); }
   catch(e) { if (e.code === 'EEXIST') return null; throw e; }
-  return data => fs.appendFileSync(file,JSON.stringify({time:Date.now(), ...data}) + '\n');
+  return data => {
+    const entry={time:Date.now(),...data};
+    // Paths and IDs remain exact for local handoff lookup and race checks.
+    for(const field of ['state','goalState','code'])if(typeof entry[field]==='string')entry[field]=redact(entry[field]);
+    fs.appendFileSync(file,JSON.stringify(entry)+'\n');
+  };
 }
 
 function history(storage) {
@@ -47,8 +53,9 @@ async function run(options, job, services = {...codex, ...detect, wait}) {
   const sourceLabel = names.label(series), targetLabel = names.label(series,1);
   let child, proposal, initial, bound=false;
   const record = (state, extra = {}) => {
+    state=redact(state);
     save({state,...extra});
-    log((child ? targetLabel : sourceLabel) + '  ' + state);
+    log(redact((child ? targetLabel : sourceLabel) + '  ' + state));
   };
   record('已识别会话上限', info);
   try {
@@ -116,7 +123,7 @@ async function run(options, job, services = {...codex, ...detect, wait}) {
           if (!ok) notify('恢复消息已收到，但 Goal 未保持活动，请查看新会话。',job,child);
         }
         try { await services.syncTitle(opts,job.id,child,targetLabel); }
-        catch (e) { if (!signal.aborted) log(targetLabel + '  同步标题索引失败：' + e.message); }
+        catch (e) { if (!signal.aborted) log(redact(targetLabel + '  同步标题索引失败：' + e.message)); }
         return;
       }
       if (i<90) await services.wait(1000,undefined,{signal});

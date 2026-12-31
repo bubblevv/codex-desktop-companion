@@ -122,9 +122,9 @@ namespace Pirten {
       process.OutputDataReceived+=(s,e)=>{
         if(e.Data==null)return;
         try{receive(new JavaScriptSerializer().Deserialize<Status>(e.Data));}
-        catch(Exception ex){if(!(ex is ObjectDisposedException))Debug.WriteLine(ex.Message);}
+        catch(Exception ex){if(!(ex is ObjectDisposedException))Debug.WriteLine("无法处理桌面伴侣状态。");}
       };
-      process.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)Debug.WriteLine(e.Data);};
+      process.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)Debug.WriteLine("桌面伴侣服务报告了运行错误。");};
       process.Start();
       writer=new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};
       process.BeginOutputReadLine();
@@ -161,9 +161,10 @@ namespace Pirten {
           GC.KeepAlive(mutex);
         }
         return 0;
-      }catch(Exception e){
-        if(args.Length>0){Console.Error.WriteLine(e.ToString());return 1;}
-        MessageBox.Show(e.Message,"Codex 桌面伴侣",MessageBoxButtons.OK,MessageBoxIcon.Error);
+      }catch{
+        const string failure="无法启动桌面伴侣。请确认压缩包已完整解压、Node.js 24 或更高版本可用，再重新运行。";
+        if(args.Length>0){Console.Error.WriteLine(failure);return 1;}
+        MessageBox.Show(failure,"Codex 桌面伴侣",MessageBoxButtons.OK,MessageBoxIcon.Error);
         return 1;
       }
     }

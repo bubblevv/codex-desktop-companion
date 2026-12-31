@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
 const {idOK, key, command, readDb, CLIENT, CAP_WINDOW_MS} = require('./detect');
+const {redact, containsSensitive} = require('./privacy');
 
 // Only inspect IDs validated by the handoff. Never import goal text from a prompt
 // or write to the database. Keep the millisecond timestamps for race detection.
@@ -25,13 +26,16 @@ function plan(row, job) {
   if (!row) return {note:'原会话没有 Goal'};
   const capBlocked = row.status === 'blocked' && idOK(job.turnId) && Number.isSafeInteger(job.at) &&
     Number.isSafeInteger(row.updated_at_ms) && Math.abs(row.updated_at_ms-job.at) <= CAP_WINDOW_MS;
-  if (!capBlocked && row.status !== 'active') return {note:'原 Goal 为 ' + row.status + '，不自动重启'};
+  if (!capBlocked && row.status !== 'active') return {note:'原 Goal 为 ' + redact(row.status) + '，不自动重启'};
   const {token_budget:limit,tokens_used:used} = row;
-  if (!row.objective?.trim() || row.thread_id !== job.id || !Number.isSafeInteger(used) || used < 0 ||
+  if (typeof row.objective !== 'string' || !row.objective.trim() || row.thread_id !== job.id || !Number.isSafeInteger(used) || used < 0 ||
       (limit !== null && (!Number.isSafeInteger(limit) || limit <= used))) {
     return {note:'原 Goal 无效或预算已耗尽'};
   }
-  return {row, capBlocked, budget:limit === null ? null : limit-used};
+  if (containsSensitive(row.objective)) {
+    return {redacted:true, note:'原 Goal 包含敏感信息，已停止自动复制，请在新会话核对脱敏后的目标'};
+  }
+  return {row:{...row}, capBlocked, budget:limit === null ? null : limit-used};
 }
 
 function sameSource(a, b) {
@@ -66,7 +70,9 @@ function matches(goal, child, proposal) {
 }
 
 async function bind(call, child, proposal, userRequested, valid) {
-  const {row,budget,capBlocked}=proposal;
+  const {row:source,budget,capBlocked}=proposal;
+  const row=source && {...source};
+  if (containsSensitive(row?.objective)) throw Error('Goal 包含敏感信息，已停止自动复制');
   if (!row || !idOK(child) || row.thread_id===child ||
       !(row.status==='active' || (row.status==='blocked' && capBlocked))) throw Error('Goal 不符合续接条件');
   const get = async threadId => (await call('thread/goal/get',{threadId})).goal;
@@ -81,6 +87,7 @@ async function bind(call, child, proposal, userRequested, valid) {
 }
 
 async function transfer(opts, job, child, proposal, userRequested, valid, delivered=false) {
+  if (containsSensitive(proposal?.row?.objective)) throw Error('Goal 包含敏感信息，已停止自动复制');
   const {session}=require('./codex');
   await session(opts, async call => {
     if (!delivered) {

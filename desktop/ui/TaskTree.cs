@@ -8,8 +8,8 @@ namespace Pirten {
     internal readonly TextBox Search=new TextBox();
     readonly Button open=new Button(),latest=new Button();
     readonly Label info=new Label();
-    readonly Item[] tasks;
-    readonly string current;
+    Item[] tasks;
+    string current;
     public string OpenId {get;private set;}
     public string SelectedId {
       get{return Tree.SelectedNode==null?null:((Item)Tree.SelectedNode.Tag).id;}
@@ -23,6 +23,7 @@ namespace Pirten {
       }
     }
     public TaskTree(Item[] items,string selected){
+      SuspendLayout();
       tasks=items??new Item[0];current=selected;
       Text="任务树 · Codex 桌面伴侣";
       AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
@@ -49,7 +50,8 @@ namespace Pirten {
       info.SetBounds(16,385,264,32);
       info.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;
       open.Text="打开所选";latest.Text="打开最新一轮";
-      var close=new Button{Text="关闭",DialogResult=DialogResult.Cancel};
+      var close=new Button{Text="关闭"};
+      close.Click+=(s,e)=>Close();
       foreach(var button in new[]{open,latest,close}){
         button.Anchor=AnchorStyles.Right|AnchorStyles.Bottom;
         button.UseVisualStyleBackColor=true;
@@ -59,13 +61,21 @@ namespace Pirten {
       latest.Click+=(s,e)=>Choose(LatestId);
       Controls.AddRange(new Control[]{prompt,Search,Tree,info,open,latest,close});
       AcceptButton=open;CancelButton=close;
+      ResumeLayout(true);
       Populate();
+      if(items==null)info.Text="正在读取任务…";
       ActiveControl=Tree;
       Shown+=(s,e)=>{if(Tree.SelectedNode!=null)Tree.SelectedNode.EnsureVisible();};
     }
+    internal void SetCurrent(string id){current=id;}
+    internal void LoadItems(Item[] items){
+      tasks=items??new Item[0];
+      Populate();
+      if(Tree.SelectedNode!=null)Tree.SelectedNode.EnsureVisible();
+    }
     void Choose(string id){
       if(id==null)return;
-      OpenId=id;DialogResult=DialogResult.OK;
+      OpenId=id;Close();
     }
     static bool Matches(Item item,string term){
       return (item.folder+" "+item.label+" "+item.id).IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0;

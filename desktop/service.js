@@ -5,6 +5,7 @@ const {createInterface}=require('node:readline');
 const {setTimeout:wait}=require('node:timers/promises');
 const {execFileSync}=require('node:child_process');
 const desk=require('./core'),detect=require('../src/detect'),handoff=require('../src/handoff');
+const {redact,redactValue}=require('../src/privacy');
 const home=path.resolve(process.env.CODEX_HOME||path.join(os.homedir(),'.codex'));
 const file=path.join(os.homedir(),'.cc-switch','cc-switch.db');
 const storage=path.join(process.env.APPDATA||os.homedir(),'Code','User','globalStorage','paul-local.codex-pirten-full','handoffs');
@@ -27,11 +28,17 @@ if(!readOnly){
   }
 }
 let title='',visible=false,bin='',last=null,stop=false,working=false,need=false,lastScan=0;
-const send=msg=>process.stdout.write(JSON.stringify(msg)+'\n');
-const text=s=>String(s||'').replace(/[\r\n\t\0]+/g,' ').trim().slice(0,100);
+const send=msg=>{
+  const packet=redactValue(msg);
+  // cwd identifies a project when the UI changes its local monitoring setting.
+  // Display labels and messages are redacted; this private control value stays exact.
+  if(Object.hasOwn(msg,'cwd'))packet.cwd=msg.cwd;
+  process.stdout.write(JSON.stringify(packet)+'\n');
+};
+const text=s=>redact(String(s||'')).replace(/[\r\n\t\0]+/g,' ').trim().slice(0,100);
 function warn(message){send({event:'notice',message:text(message)});}
 function report(message,child,source){
-  last={message,child,source};
+  last={message:text(message),child,source};
   send({event:'progress',...last});
 }
 function open(child){
@@ -41,13 +48,16 @@ function open(child){
 function ready(){
   if(!bin || !fs.existsSync(bin))throw Error('请先打开 Windows 版 ChatGPT。');
   const rel=path.join('skills','resume-text-only');
-  for(const part of ['scripts/resume_text_only.py','scripts/cap.json','SKILL.md']){
+  for(const part of ['scripts/resume_text_only.py','scripts/resume_legacy.py','scripts/privacy.py',
+    'scripts/privacy_rules.json','scripts/safe_output.py','scripts/cap.json','SKILL.md']){
     const installed=path.join(home,rel,part);
     if(!fs.existsSync(installed)||!fs.readFileSync(installed).equals(fs.readFileSync(path.join(__dirname,'..',rel,part))))
       throw Error('请先双击配套的“更新续接组件.cmd”，再开启续接。');
   }
-  if(!fs.existsSync(path.join(home,'AGENTS.md')) || !fs.readFileSync(path.join(home,'AGENTS.md'),'utf8').includes('resume-text-only'))
-    throw Error('请先更新配套续接规则。');
+  const agents=path.join(home,'AGENTS.md');
+  const rule=fs.readFileSync(path.join(__dirname,'../rules/resume-text-only.md'),'utf8').replace(/\r\n/g,'\n').trim();
+  if(!fs.existsSync(agents) || !fs.readFileSync(agents,'utf8').replace(/\r\n/g,'\n').includes(rule))
+    throw Error('请先更新配套续接与工具输出脱敏规则。');
   try{
     execFileSync('python',['-I','-c','import sys;sys.exit(sys.version_info<(3,10))'],{timeout:4000,windowsHide:true,stdio:'ignore'});
   }catch{throw Error('续接需要 Python 3.10 或更新版本。');}
@@ -121,7 +131,7 @@ function scan(){
   }
 }
 function choice(r){
-  return {id:r.id,label:text(r.label)||'未命名会话',folder:path.basename(detect.plainPath(r.cwd))};
+  return {id:r.id,label:text(r.label)||'未命名会话',folder:text(path.basename(detect.plainPath(r.cwd)))};
 }
 function monitor(){
   return {globalEnabled,pausedCount:paused.size,problem,scanError,pending:pending.size};
@@ -158,9 +168,9 @@ async function refresh(){
 }
 function history(){
   const entries=handoff.history(storage).filter(e=>e.desktop).slice(0,12);
-  if(entries.length)last={message:entries[0].state,child:entries[0].child,source:entries[0].source};
+  if(entries.length)last={message:text(entries[0].state),child:entries[0].child,source:entries[0].source};
   return entries.map(e=>({time:new Date(e.time).toLocaleString('zh-CN',{hour12:false}),
-    state:text(e.state),folder:path.basename(e.cwd||''),child:e.child,source:e.source}));
+    state:text(e.state),folder:text(path.basename(e.cwd||'')),child:e.child,source:e.source}));
 }
 try{history();}catch{/* Can still run the meter without a handoff directory. */}
 const input=createInterface({input:process.stdin,crlfDelay:Infinity});

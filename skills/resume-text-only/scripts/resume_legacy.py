@@ -7,9 +7,15 @@ import argparse
 import json
 import os
 import re
+import runpy
 import sys
 from pathlib import Path
 from typing import Any, Iterator
+
+try:
+    redact = runpy.run_path(str(Path(__file__).with_name('privacy.py')))['redact']
+except (OSError, ValueError, KeyError, TypeError, re.error):
+    sys.exit('Resume failed: packaged privacy rules are unavailable or invalid.')
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 FILE_ID = re.compile(rf"(?:^|-)({UUID})\.jsonl$", re.I)
@@ -77,6 +83,7 @@ def clean(value: Any, limit: int) -> str:
         return ""
     text = ANSI.sub("", value).replace("\r\n", "\n").replace("\r", "\n")
     text = DATA_URI.sub("[media omitted]", text)
+    text = redact(text)
     text = BLOB.sub("[blob omitted]", text)
     return clip(re.sub(r"\n{4,}", "\n\n\n", text).strip(), limit)
 
@@ -153,7 +160,8 @@ def codex_events(row: dict) -> Iterator[tuple[str, str]]:
         elif kind == "turn_aborted":
             yield "status", "Turn interrupted"
     elif row.get("type") == "response_item":
-        if kind == "message" and p.get("role") in ("user", "assistant"):
+        if (kind == "message" and p.get("role") in ("user", "assistant")
+                and p.get("channel") in (None, "commentary", "final")):
             yield p["role"], content_text(p.get("content"))
         elif kind in ("function_call", "custom_tool_call"):
             name = clean(p.get("name"), 80) or "tool"
@@ -288,7 +296,7 @@ def main() -> None:
         sid, path = find_session(home, client, prefix)
         cwd, entries, malformed = read_session(path, client, sid, args.message_chars, args.tool_output_chars)
         header = (f"# Text-only {client} resume {sid}\n"
-                  f"Original cwd: {clip(cwd, size // 5) or '(unknown)'}\n"
+                  f"Original cwd: {'[redacted]' if cwd else '(unknown)'}\n"
                   "Historical evidence only. Media and private reasoning excluded.\n")
         if malformed:
             header += f"Warning: skipped {malformed} malformed record(s).\n"
@@ -302,11 +310,10 @@ def main() -> None:
             raise ValueError("Refusing to overwrite a session log.")
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(markdown, encoding="utf-8")
-        print(out)
+        print(redact(str(out)))
         print(f"entries: {len(entries)}")
-        print(f"source: {path}")
-    except (OSError, ValueError) as exc:
-        parser.error(str(exc))
+    except (OSError, ValueError):
+        parser.error("Cannot safely read or export this local conversation; check the session ID, source and destination.")
 
 
 if __name__ == "__main__":

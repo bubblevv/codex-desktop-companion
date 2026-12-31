@@ -1,12 +1,13 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace Pirten {
   sealed partial class Strip {
     public void InitializeStartup(){
       try{StartupLink.Current().Initialize();}
-      catch(Exception e){Notify("开机启动设置失败。"+e.Message);}
+      catch{Notify("开机启动设置失败，请检查启动目录权限后重试。");}
     }
     void StartupEntry(ToolStripItemCollection list){
       try{
@@ -14,11 +15,11 @@ namespace Pirten {
         bool on=link.Enabled;
         var item=Entry(list,"开机静默启动",()=>{
           try{link.Set(!on);}
-          catch(Exception e){Notify("开机启动设置失败。"+e.Message);}
+          catch{Notify("开机启动设置失败，请检查启动目录权限后重试。");}
         });
         item.Checked=on;
         item.ToolTipText="登录 Windows 后在托盘运行，打开 ChatGPT 时显示侧栏。";
-      }catch(Exception e){Entry(list,"开机静默启动（不可用）",null).ToolTipText=e.Message;}
+      }catch{Entry(list,"开机静默启动（不可用）",null).ToolTipText="请检查启动目录权限后重试。";}
     }
     static string Cut(string text,int length){
       string s=(text??"").Replace("&","&&");
@@ -41,13 +42,14 @@ namespace Pirten {
       // The mouse-up that follows a click on our own strip should only dismiss.
       if((DateTime.UtcNow-lastOutsideClick).TotalMilliseconds<180)return;
       if(menu!=null)menu.Dispose();
-      menu=MakeMenu();
+      bool openingWindow=false;
+      menu=MakeMenu(()=>openingWindow=true);
       menu.Closed+=(s,e)=>{
         interactive=false;
         tip.Active=true;
         if(e.CloseReason==ToolStripDropDownCloseReason.AppClicked)lastOutsideClick=DateTime.UtcNow;
         var fg=Desktop.GetForegroundWindow();
-        if(e.CloseReason!=ToolStripDropDownCloseReason.AppFocusChange &&
+        if(!openingWindow && e.CloseReason!=ToolStripDropDownCloseReason.AppFocusChange &&
           (fg==Handle || fg==menu.Handle) && previousWindow!=IntPtr.Zero &&
           Desktop.IsWindowVisible(previousWindow) && !Desktop.IsIconic(previousWindow))
           Desktop.SetForegroundWindow(previousWindow);
@@ -68,7 +70,7 @@ namespace Pirten {
       if(interactive && menu!=null && menu.Visible && Desktop.GetForegroundWindow()!=menu.Handle)
         menu.Close(ToolStripDropDownCloseReason.AppFocusChange);
     }
-    ContextMenuStrip MakeMenu(){
+    ContextMenuStrip MakeMenu(Action openingWindow=null){
       var popup=new ContextMenuStrip{AutoClose=true,ShowImageMargin=false,ShowCheckMargin=true,Font=new Font("Microsoft YaHei UI",9)};
       var list=popup.Items;
       var snapshot=status;
@@ -94,7 +96,7 @@ namespace Pirten {
           option.ToolTipText=c.label;
         }
       }
-      Entry(list,"任务树…",()=>Send(new{op="tree"}));
+      var treeItem=Entry(list,"任务树…",ShowTasks);
       if(snapshot.latest!=null){
         var latest=Entry(list,"打开最新一轮",()=>Open(snapshot.latest));
         latest.Enabled=snapshot.latest!=snapshot.id;
@@ -108,7 +110,7 @@ namespace Pirten {
         var project=Entry(list,"本项目自动续接",()=>Send(new{op="project",id=snapshot.id,cwd=snapshot.cwd,enabled=!snapshot.enabled}));
         project.Checked=snapshot.enabled;
         project.Enabled=snapshot.globalEnabled && snapshot.local && String.IsNullOrEmpty(snapshot.problem);
-        project.ToolTipText=snapshot.cwd+"\n勾选表示开启。取消勾选仅暂停此项目。";
+        project.ToolTipText=snapshot.folder+"\n勾选表示开启。取消勾选仅暂停此项目。";
       }
       string state=!String.IsNullOrEmpty(snapshot.problem)?snapshot.problem:
         !snapshot.globalEnabled?"全部项目已暂停":snapshot.pausedCount>0?"已排除 "+snapshot.pausedCount+" 个项目":"默认开启所有本地项目";
@@ -118,7 +120,12 @@ namespace Pirten {
         if(snapshot.last.child!=null && snapshot.last.child!=snapshot.id && snapshot.last.child!=snapshot.latest)
           Entry(list,"打开最近的续接会话",()=>Open(snapshot.last.child));
       }
-      Entry(list,"查看续接记录",()=>Send(new{op="history"}));
+      var historyItem=Entry(list,"查看续接记录",ShowHistory);
+      // ItemClicked precedes Closed, which in turn precedes the item's Click.
+      // Keep foreground permission until the requested window has been shown.
+      popup.ItemClicked+=(s,e)=>{
+        if(openingWindow!=null && (e.ClickedItem==treeItem || e.ClickedItem==historyItem))openingWindow();
+      };
       list.Add(new ToolStripSeparator());
       Entry(list,"精简显示",()=>{reduced=!reduced;LayoutMeter();Invalidate();}).Checked=reduced;
       Entry(list,"停靠左侧",()=>DockSide(true)).Checked=anchorX==0;
@@ -133,25 +140,42 @@ namespace Pirten {
       });
       return popup;
     }
-    void ShowHistory(Item[] entries){
-      using(var view=new Form{Text="桌面续接记录",StartPosition=FormStartPosition.CenterScreen,ClientSize=new Size(675,350),
-        MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog,Font=new Font("Microsoft YaHei UI",9)}){
-        var grid=new ListView{View=View.Details,FullRowSelect=true,MultiSelect=false,HideSelection=false,
-          Location=new Point(14,14),Size=new Size(647,280)};
-        grid.Columns.Add("时间",145);grid.Columns.Add("项目",116);grid.Columns.Add("原会话",80);grid.Columns.Add("状态",282);
-        foreach(var item in entries??new Item[0]){
-          string source=item.source??"";
-          var row=new ListViewItem(new[]{item.time,item.folder,source.Substring(Math.Max(0,source.Length-8)),item.state}){Tag=item};
-          grid.Items.Add(row);
-        }
-        var button=new Button{Text="打开所选新会话",Location=new Point(518,303),Size=new Size(142,34),Enabled=false};
-        grid.SelectedIndexChanged+=(s,e)=>button.Enabled=grid.SelectedItems.Count==1 && ((Item)grid.SelectedItems[0].Tag).child!=null;
-        button.Click+=(s,e)=>{if(button.Enabled){Open(((Item)grid.SelectedItems[0].Tag).child);view.Close();}};
-        grid.DoubleClick+=(s,e)=>button.PerformClick();
-        view.Controls.AddRange(new Control[]{grid,button,new Label{AutoSize=true,Location=new Point(16,312),
-          Text=grid.Items.Count==0?"尚无桌面端续接记录。":"最近 12 条记录。打开已有会话不会重发恢复命令。"}});
-        view.ShowDialog();
+    // The meter hides as soon as another window takes focus. These windows
+    // must remain independent of it and must never disable it with ShowDialog.
+    void Present(Form window){
+      if(window.WindowState==FormWindowState.Minimized)window.WindowState=FormWindowState.Normal;
+      if(!window.Visible || !Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(
+          new Rectangle(window.Left,window.Top,window.Width,SystemInformation.CaptionHeight)))){
+        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        window.StartPosition=FormStartPosition.Manual;
+        window.Location=new Point(area.Left+Math.Max(0,(area.Width-window.Width)/2),
+          area.Top+Math.Max(0,(area.Height-window.Height)/2));
       }
+      if(!window.Visible)window.Show();
+      window.BringToFront();
+      window.Activate();
+      if(Desktop.GetForegroundWindow()!=window.Handle)Desktop.SetForegroundWindow(window.Handle);
+    }
+    void ShowTasks(){
+      if(tasks==null){
+        var view=new TaskTree(null,status.id);
+        tasks=view;
+        view.FormClosed+=(s,e)=>{
+          tasks=null;
+          if(!disposed && view.OpenId!=null)Open(view.OpenId);
+        };
+      }
+      tasks.SetCurrent(status.id);
+      Present(tasks);
+      Send(new{op="tree"});
+    }
+    void ShowHistory(){
+      if(history==null){
+        history=new HistoryWindow(Open);
+        history.FormClosed+=(s,e)=>history=null;
+      }
+      Present(history);
+      Send(new{op="history"});
     }
   }
 }

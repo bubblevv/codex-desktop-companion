@@ -129,6 +129,24 @@ namespace Pirten {
                 image.Save(args[0]+"-tree.png",System.Drawing.Imaging.ImageFormat.Png);
               }
             }
+            // Modeless forms need explicit close handlers. A DialogResult alone
+            // only dismisses forms shown with ShowDialog.
+            using(var view=new SampleTree(null,root.rounds[0].id)){
+              view.StartPosition=FormStartPosition.Manual;
+              view.Location=new Point(-8192,-8192);view.ShowInTaskbar=false;
+              view.Show();
+              view.LoadItems(new[]{root,other});
+              check["lateDataSelection"]=view.SelectedId==root.rounds[0].id;
+              view.AcceptButton.PerformClick();
+              check["modelessSelection"]=view.IsDisposed && view.OpenId==root.rounds[0].id;
+            }
+            using(var view=new SampleTree(new[]{root},root.id)){
+              view.StartPosition=FormStartPosition.Manual;
+              view.Location=new Point(-8192,-8192);view.ShowInTaskbar=false;
+              view.Show();
+              view.CancelButton.PerformClick();
+              check["modelessCancel"]=view.IsDisposed && view.OpenId==null;
+            }
             check["complete"]=true;
             File.WriteAllText(args[0]+".json",new JavaScriptSerializer().Serialize(check));
             Application.ExitThread();

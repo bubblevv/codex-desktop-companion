@@ -22,6 +22,8 @@ namespace Pirten {
     Point grab;
     Rectangle frame;
     ContextMenuStrip menu;
+    TaskTree tasks;
+    HistoryWindow history;
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override void WndProc(ref Message m){
@@ -89,12 +91,9 @@ namespace Pirten {
         case "notice":Notify(s.message);return;
         case "open":Open(s.child);return;
         case "progress":status.last=s;return;
-        case "history":ShowHistory(s.items);return;
-        case "tree":
-          using(var view=new TaskTree(s.items,status.id)){
-            if(view.ShowDialog()==DialogResult.OK)Open(view.OpenId);
-          }
-          return;
+        // Replies may arrive after dismissal. Only a user click opens a window.
+        case "history":if(history!=null)history.LoadItems(s.items);return;
+        case "tree":if(tasks!=null)tasks.LoadItems(s.items);return;
         case "status":
           status=s;
           tray.Text=Text+" · "+(!String.IsNullOrEmpty(s.problem)||s.scanError?"续接异常":
@@ -205,6 +204,8 @@ namespace Pirten {
     protected override void Dispose(bool disposing){
       if(disposing && !disposed){
         disposed=true;timer.Stop();timer.Dispose();
+        if(tasks!=null)tasks.Dispose();
+        if(history!=null)history.Dispose();
         if(tray!=null){tray.Visible=false;tray.Dispose();}
         if(menu!=null)menu.Dispose();
         tip.Dispose();

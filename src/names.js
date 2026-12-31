@@ -2,11 +2,12 @@
 
 const path = require('node:path');
 const {CLIENT, idOK, key, plainPath, readDb} = require('./detect');
+const {redact} = require('./privacy');
 
 // Legacy threads store their generated title in title. Paginated threads use
 // name. Never use the raw first prompt or a resume command as a title.
 function clean(value) {
-  const text = value?.replace(/\s+/g,' ').trim();
+  const text = redact(value).replace(/\s+/g,' ').trim();
   if (!text || idOK(text) || /^codex resume\b/i.test(text) ||
       /^(?:恢复\s*Codex\s*会话|Resume Codex session)(?:\s+[0-9a-f-]{8,36})?$/i.test(text)) return '';
   return text.replace(/(?: · 续接 [0-9a-f]{8})+$/i,'');
@@ -40,7 +41,7 @@ function resolve(job, entries, lookup) {
     id = parent;
     round++;
   }
-  return {base:base || path.basename(plainPath(job.cwd)) || 'Codex', round};
+  return {base:redact(base || path.basename(plainPath(job.cwd)) || 'Codex'), round};
 }
 
 function series(home, job, entries = []) {
@@ -61,7 +62,7 @@ function series(home, job, entries = []) {
 }
 
 function label({base,round}, offset = 0) {
-  return base + ' · 第 ' + (round + offset) + ' 轮';
+  return (redact(base).replace(/\s+/g,' ').trim() || 'Codex') + ' · 第 ' + (round + offset) + ' 轮';
 }
 
 module.exports = {series, label};

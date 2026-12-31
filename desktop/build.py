@@ -9,15 +9,16 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.2.1'
+VERSION = '1.2.4'
 NAME = 'Codex-Desktop-Companion-' + VERSION
 FILES = [
     'package.json','desktop/core.js','desktop/service.js','desktop/README.md',
     'tools/install_skill.py','rules/resume-text-only.md',
     *('counter/'+s+'.js' for s in ('meter','sessions','rounds')),
-    *('src/'+s+'.js' for s in ('codex','names','detect','goals','handoff')),
+    *('src/'+s+'.js' for s in ('codex','names','detect','goals','handoff','privacy')),
     *('skills/resume-text-only/'+s for s in ('SKILL.md','agents/openai.yaml','scripts/cap.json',
-        'scripts/resume_text_only.py','scripts/resume_legacy.py'))
+        'scripts/resume_text_only.py','scripts/resume_legacy.py','scripts/privacy.py','scripts/privacy_rules.json',
+        'scripts/safe_output.py'))
 ]
 EXE = 'CodexCompanion.exe'
 UPDATE = '更新续接组件.cmd'
@@ -74,7 +75,8 @@ def build(output,verify,smoke=False):
         source=output/(NAME+'-source.zip')
         sources=[ROOT/filename for filename in FILES]+[ROOT/'desktop/build.py',
             *sorted((ROOT/'desktop/ui').glob('*.cs')),*sorted((ROOT/'desktop/test').glob('*.test.js')),
-            ROOT/'desktop/test/Smoke.cs']
+            *sorted((ROOT/'desktop/test').glob('test_*.py')),
+            ROOT/'desktop/test/Smoke.cs',ROOT/'desktop/test/Privacy.cs']
         with ZipFile(source,'w',compression=ZIP_DEFLATED,compresslevel=9) as z:
             for src in sources:
                 z.write(src,NAME+'/'+src.relative_to(ROOT).as_posix())

@@ -3,10 +3,16 @@ import argparse
 import json
 import os
 import re
+import runpy
 import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
+
+try:
+    redact = runpy.run_path(str(Path(__file__).with_name('privacy.py')))['redact']
+except (OSError, ValueError, KeyError, TypeError, re.error):
+    sys.exit('Resume failed: packaged privacy rules are unavailable or invalid.')
 
 UUID = r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
 RESUME = re.compile(r'codex resume (' + UUID + r')', re.I)
@@ -121,6 +127,7 @@ def read_thread(sid, index=None):
 
 def history(sid):
     seen, chain, thread_ids = set(), [], {}
+    boundary = None
     # Resolve all sibling rounds in one directory walk. Read only the chain
     # requested, checking each ID, folder and project separately.
     index = {}
@@ -131,6 +138,12 @@ def history(sid):
         if sid in seen or sid == os.getenv('CODEX_THREAD_ID', '').lower() or len(seen) >= 256:
             raise ValueError('Current thread, loop or excessively long handoff chain.')
         seen.add(sid)
+        if sid not in index and chain and any((CODEX_HOME / 'archived_sessions').rglob(f'rollout-*-{sid}.jsonl')):
+            # An explicitly archived predecessor is a boundary, never another
+            # source of transcript text or native Goal state. A missing parent
+            # still fails validation instead of silently hiding broken history.
+            boundary = 'archived'
+            break
         meta, messages, cap = read_thread(sid, index)
         thread_ids[sid] = cap
         parent = RESUME.fullmatch(messages[0][1].strip())
@@ -139,7 +152,7 @@ def history(sid):
             break
         chain.append(messages[1:])
         sid = parent[1].lower()
-    return [entry for group in reversed(chain) for entry in group], thread_ids
+    return [entry for group in reversed(chain) for entry in group], thread_ids, boundary
 
 
 def goal_info(thread_ids):
@@ -165,11 +178,20 @@ def goal_info(thread_ids):
         return 'unavailable', []
     if row is None:
         return 'none', []
+    # These fields are metadata, never free-form text to be echoed from storage.
+    # Invalid records must not smuggle credentials past objective redaction.
+    if row['status'] not in ('active', 'blocked', 'paused', 'complete',
+                             'usageLimited', 'budgetLimited'):
+        return 'invalid', []
     cap = thread_ids[row['thread_id']]
     cap_blocked = (row['status'] == 'blocked' and cap is not None and
                    isinstance(row['updated_at_ms'], int) and abs(row['updated_at_ms'] - cap) <= CAP['windowMs'])
     if row['status'] != 'active' and not cap_blocked:
         return row['status'], []
+    if (not isinstance(row['goal_id'], str) or not re.fullmatch(UUID, row['goal_id'], re.I)
+            or not isinstance(row['updated_at_ms'], int) or row['updated_at_ms'] < 0
+            or not isinstance(row['time_used_seconds'], int) or row['time_used_seconds'] < 0):
+        return 'invalid', []
     goal = dict(row)
     goal['cap_handoff'] = cap_blocked
     text = goal['objective']
@@ -188,16 +210,13 @@ def goal_info(thread_ids):
 
 
 def clean(text):
-    text = re.sub(r'(?i)data:[^\s,]*;base64,[\w+/=\-]+', '[media omitted]', text)
-    text = re.sub(r'(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|bearer\s+[\w.+/=-]+)', '[redacted]', text)
-    return re.sub(r'(?i)\b(password|api[_-]?key|access[_-]?token|secret)["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27,;]+', r'\1=[redacted]', text)
+    return redact(text)
 
 
 def main():
     # Prior local callers pass a command string, sometimes with --stdout.
     # The UUID-only path remains strict. Never fall back after a rejected ID.
     if len(sys.argv) > 1 and re.match(r'^\s*(?:claude\b|codex\b)', sys.argv[1], re.I):
-        import runpy
         runpy.run_path(str(Path(__file__).with_name('resume_legacy.py')), run_name='__main__')
         return
     parser = argparse.ArgumentParser(description=__doc__)
@@ -207,7 +226,7 @@ def main():
     sid = args.uuid.lower()
     if not re.fullmatch(UUID, sid) or args.page < 1:
         parser.error('Expected a complete UUID and a positive page number.')
-    messages, thread_ids = history(sid)
+    messages, thread_ids, boundary = history(sid)
     messages = [(role, clean(text)) for role, text in messages]
     # Split from the end, retaining speaker labels even when a message spans pages.
     end = sum(len(t) for _, t in messages) - (args.page - 1) * PAGE
@@ -232,11 +251,13 @@ def main():
     if start and args.page == 1:
         last = next(t for r, t in reversed(messages) if r == 'user')
         result['latest_user_excerpt'] = last[:1200]
+    if boundary:
+        result['history_boundary'] = boundary
     print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error) as exc:
-        sys.exit(f'Resume failed: {exc}')
+    except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
+        sys.exit('Resume failed: check the session ID, original project folder and local conversation files.')
