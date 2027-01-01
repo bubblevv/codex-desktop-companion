@@ -35,7 +35,7 @@ if(!readOnly){
   }
 }
 let title='',visible=false,bin='',last=null,stop=false,working=false,need=false,lastScan=0;
-let windowId='',multiple=false;
+let windowId='',multiple=false,activityChanged=false;
 function selection(rows){
   return desk.select(rows,title,state,bin?desk.route(home):undefined,windowId,multiple);
 }
@@ -51,13 +51,6 @@ function warn(message){send({event:'notice',message:text(message)});}
 function report(message,child,source){
   last={message:text(message),child,source};
   send({event:'progress',...last});
-}
-function open(child){
-  if(!detect.idOK(child))throw Error('会话编号无效');
-  // The desktop app must briefly open the child so it consumes the queued
-  // recovery input. The native UI returns to the session the user was viewing
-  // after delivery is confirmed.
-  send({event:'open',child,background:true});
 }
 let gatewayNotice=false,gatewayErrorAt=0;
 const requestGateway=readOnly||process.env.PIRTEN_GATEWAY_DISABLE==='1'?null:new RequestGateway({
@@ -88,7 +81,8 @@ function ready(){
   }catch{throw Error('续接需要 Python 3.10 或更新版本。');}
 }
 function cancel(key){
-  for(const task of pending.values())if(!key||task.key===key)task.control.abort();
+  // A pause stops new handoffs. Only shutdown may interrupt an existing turn.
+  for(const task of pending.values())if((!key||task.key===key) && (stop||!task.running))task.control.abort();
 }
 function saveSettings(master,gateway,projects){
   const temp=settings+'.'+process.pid+'.tmp';
@@ -140,21 +134,26 @@ async function handle(job){
   const key=detect.key(job.cwd),start=Math.max(since,resumedAt.get(key)||0);
   if(pending.has(job.id)||job.at<start||!roots.has(key))return;
   const control=new AbortController(),signal=control.signal;
-  pending.set(job.id,{key,control});
+  const task={key,control,running:false};
+  pending.set(job.id,task);
+  activityChanged=true;
   try{
     await wait(2500,undefined,{signal});
     ready();
     if(!fs.statSync(job.cwd).isDirectory())throw Error('找不到本地项目目录。');
     const result=await desk.deliver({home,storage,roots:new Set([key]),since:start,bin,signal,
-      active:()=>!stop&&!signal.aborted&&!!bin&&roots.has(key),report,open},job);
-    if(result?.delivered){
-      warn(result.goalOK?'已确认恢复命令送达。':'恢复命令已送达，请检查 Goal。');
-      if(detect.idOK(result.child))send({event:'restore',child:result.child});
-    }
-    else if(result || last?.source===job.id)warn(last?.message||'请检查续接记录。');
+      active:()=>!stop&&!signal.aborted&&!!bin&&roots.has(key),report,
+      onStart(child,interrupt){Object.assign(task,{running:true,child,interrupt});},
+      onTurn(turn){task.turn=turn;activityChanged=true;},
+      onDelivered({goalOK}){warn(goalOK?'恢复命令已在后台送达。':'恢复命令已在后台送达，请检查 Goal。');},
+      onInteraction(){
+        if(!task.notified)warn('后台续接无法代答交互请求，请从任务树手动查看。');
+        task.notified=true;
+      }},job);
+    if((!result?.delivered || result.failed) && last?.source===job.id)warn(last.message||'请检查续接记录。');
   }catch(e){
     if(!signal.aborted)warn('续接已停止。'+text(e.message)+' 请核对记录，避免重复发送。');
-  }finally{pending.delete(job.id);}
+  }finally{pending.delete(job.id);activityChanged=true;}
 }
 function scan(){
   if(stop||!globalEnabled||problem||!bin||Date.now()-lastScan<2000)return;
@@ -205,7 +204,13 @@ async function refresh(){
       }else if(need)continue;
       const key=row && detect.key(row.cwd);
       const latest=row && desk.latestRounds(rows).get(row.id);
-      const status={event:'status',mode,byId,...(row?choice(row):{}),cwd:row?detect.plainPath(row.cwd):'',
+      const running=[];
+      for(const task of pending.values()){
+        if(!task.turn)continue;
+        const child=rows.find(r=>r.id===task.child);
+        if(child)running.push({...choice(child),turn:task.turn});
+      }
+      const status={event:'status',mode,byId,running,...(row?choice(row):{}),cwd:row?detect.plainPath(row.cwd):'',
         ...monitor(),enabled:!!key && roots.has(key),local:!!key && local(key),latest:latest?.id,
         choices:rows.slice(0,60).map(choice),last,...reading};
       send(status);
@@ -234,8 +239,15 @@ input.on('line',async line=>{
       bin=typeof m.bin==='string' && path.isAbsolute(m.bin) && path.basename(m.bin).toLowerCase()==='codex.exe'?m.bin:'';
       checkReady();
       scan();
-      if(!visible && !initial && oldProblem===problem && oldError===scanError && oldTitle===title &&
+      // Refresh the tray on the next view tick, without injecting an extra
+      // status reply into an outstanding tree or history request.
+      if(!visible && !initial && !activityChanged && oldProblem===problem && oldError===scanError && oldTitle===title &&
          lastApplied===requestGateway?.applied)return;
+      activityChanged=false;
+    }else if(m.op==='interrupt'){
+      const task=[...pending.values()].find(t=>t.child===m.id && t.turn===m.turn);
+      if(!task || !detect.idOK(m.id) || !detect.idOK(m.turn))throw Error('后台轮次已变化，请刷新菜单。');
+      await task.interrupt(m.turn);
     }else if(m.op==='pin'){
       state.pin=detect.idOK(m.id)?m.id:null;
     }else if(m.op==='project'){

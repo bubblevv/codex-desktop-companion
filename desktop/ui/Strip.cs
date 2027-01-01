@@ -13,7 +13,6 @@ namespace Pirten {
     readonly Timer timer=new Timer{Interval=180};
     readonly Host host;
     Status status=new Status{mode="正在读取会话"};
-    string backgroundChild, backgroundReturn;
     IntPtr target;
     string bin="", title="",hint="";
     DateTime nextProbe, nextFind,nextSend;
@@ -90,13 +89,6 @@ namespace Pirten {
       if(disposed)return;
       switch(s.@event){
         case "notice":Notify(s.message);return;
-        case "open":
-          if(s.background){
-            backgroundChild=s.child;
-            backgroundReturn=status.id;
-          }
-          Open(s.child);return;
-        case "restore":RestoreBackground(s.child);return;
         case "progress":status.last=s;return;
         // Replies may arrive after dismissal. Only a user click opens a window.
         case "history":if(history!=null)history.LoadItems(s.items);return;
@@ -109,19 +101,7 @@ namespace Pirten {
           break;
       }
     }
-    async void RestoreBackground(string child){
-      if(String.IsNullOrEmpty(child) || child!=backgroundChild)return;
-      var previous=backgroundReturn;
-      backgroundChild=null;backgroundReturn=null;
-      if(String.IsNullOrEmpty(previous) || previous==child)return;
-      // Wait for the normal status refresh to observe the child. If the user
-      // changed sessions while it was running, leave their choice untouched.
-      for(int i=0;i<30 && !disposed;i++){
-        if(status.id==child){Open(previous);return;}
-        if(!String.IsNullOrEmpty(status.id) && status.id!=previous)return;
-        await Task.Delay(150);
-      }
-    }
+    // Navigation is only initiated by an explicit menu or task tree action.
     void Open(string child){
       try{Process.Start(new ProcessStartInfo(Desktop.Link(child)){UseShellExecute=true});}
       catch{Notify("无法打开会话链接。请在 ChatGPT 中核对已排队的对话，勿重复发送。");}

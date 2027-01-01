@@ -149,7 +149,12 @@ test('default monitoring covers other projects, survives restarts and respects i
   }
   cap(a,new Date(Date.now()-5000));
   await run(async send=>{
-    assert.equal((await send(view())).pending,0);
+    const idle=await send(view());
+    assert.equal(idle.pending,0);
+    assert.deepEqual(idle.running,[]);
+    const stale=await send({op:'interrupt',id:randomUUID(),turn:randomUUID()});
+    assert.equal(stale.event,'notice');
+    assert.match(stale.message,/轮次已变化/);
     await send({op:'project',...a,enabled:false});
     const background=add('从未打开');
     cap(a,new Date());

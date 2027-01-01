@@ -160,14 +160,32 @@ function profile(job){
   return {permissions:unrestricted?':danger-full-access':':read-only',approvalPolicy};
 }
 
+// The stdio app-server owns the turn. Closing it at first_user_message would
+// interrupt the response. A Goal can also start another turn after a short idle.
+async function waitForIdle(call,child,signal){
+  let idleSince;
+  for(;;){
+    const {thread}=await call('thread/read',{threadId:child,includeTurns:false});
+    if(thread?.id!==child)throw Error('无法核对后台会话');
+    const state=thread.status?.type;
+    if(state==='active')idleSince=undefined;
+    else if(state==='idle'){
+      idleSince??=Date.now();
+      if(Date.now()-idleSince>=2000)return 'idle';
+    }else if(state==='systemError')return state;
+    else throw Error('无法确认后台会话仍在运行');
+    await wait(1000,undefined,{signal});
+  }
+}
+
 async function deliver(options,job){
-  const {home,roots,storage,since,active,signal,open}=options;
+  const {home,roots,storage,since,active,signal}=options;
   const valid=()=>!signal?.aborted && active() && current(home,roots,job,since) && !detect.resumed(home,job);
   if(!valid())return;
   const save=handoff.claim(storage,job.id);
   if(!save)return;
   const cwd=detect.plainPath(job.cwd);
-  let child;
+  let child,receipt;
   function record(state,extra={}){
     save({state,...extra});
     options.report?.(state,child,job.id);
@@ -176,7 +194,9 @@ async function deliver(options,job){
   try{
     const entries=handoff.history(storage);
     const prior=entries.find(h=>h.child===job.id);
-    if(prior && job.at-prior.time<60000){record('一分钟内再次触顶，已停止');return;}
+    // Later status records (e.g. a cap after hours of work) are not the start
+    // of the last handoff. Older records only have time.
+    if(prior && job.at-(prior.deliveredAt??prior.time)<60000){record('一分钟内再次触顶，已停止');return;}
     const snapshot=goals.read(home,job.id);
     const proposal=goals.plan(snapshot,job);
     if(snapshot && !proposal.row){record(proposal.note);return;}
@@ -200,23 +220,52 @@ async function deliver(options,job){
     if(!ready())return record('目标或会话已变化，未发送');
     const messageId=await codex.enqueue(opts,job.id,child);
     record('恢复消息已排队');
-    if(!ready() || !await codex.stillQueued(opts,job.id,child,messageId) || !ready())
-      return record('状态已变化，检查原队列，勿重复发送');
-    await open(child);
-    record('已请求桌面端打开新会话');
-    for(let i=0;i<=45;i++){
-      if(detect.started(home,job,child)){
-        const goalOK=!proposal.row || goals.verified(home,child,proposal);
-        record(goalOK?'已确认送达'+(proposal.row?'，Goal 已核实':''):'已送达，请核对 Goal',{delivered:true,goalOK});
-        try{await codex.syncTitle(opts,job.id,child,names.label(series,1));}catch{/* Delivery is final. */}
-        return {child,delivered:true,goalOK};
-      }
-      if(i<45)await wait(1000,undefined,{signal});
+    if(!ready())return record('状态已变化，检查原队列，勿重复发送');
+    // Check the exact queue on the same connection that will consume it.
+    // Never open a desktop link, even if resume fails or the receipt is late.
+    let turnId,interrupted=false;
+    function onTurn(id,turn,started){
+      if(id!==child || !detect.idOK(turn) || (!started && turn!==turnId))return;
+      turnId=started?turn:undefined;
+      options.onTurn?.(turnId);
     }
-    record('未确认送达，请打开新对话核对队列');
-    return {child,delivered:false};
+    await codex.session({...opts,onInteraction:options.onInteraction,onTurn},async call=>{
+      if(!await codex.queueMatches(call,job.id,child,messageId) || !ready())
+        return record('状态已变化，检查原队列，勿重复发送');
+      options.onStart?.(child,async expected=>{
+        if(!turnId || turnId!==expected)throw Error('当前轮次已变化，请刷新菜单');
+        await call('turn/interrupt',{threadId:child,turnId});
+        interrupted=true;
+      });
+      const {thread}=await call('thread/resume',{threadId:child,excludeTurns:true});
+      if(thread?.id!==child)throw Error('无法确认后台续接会话');
+      record('已请求后台续接');
+      for(let i=0;i<=45;i++){
+        if(detect.started(home,job,child)){
+          const goalOK=!proposal.row || goals.verified(home,child,proposal);
+          receipt={child,delivered:true,goalOK};
+          record(goalOK?'后台已确认送达'+(proposal.row?'，Goal 已核实':''):'后台已送达，请核对 Goal',
+            {...receipt,deliveredAt:Date.now()});
+          options.onDelivered?.(receipt);
+          const status=await waitForIdle(call,child,signal);
+          if(interrupted)record('已按要求停止后台续接',{interrupted:true});
+          else if(status==='systemError'){
+            receipt.failed=true;
+            record('恢复命令已送达，后台任务报错，请手动查看',{failed:true});
+          }
+          return;
+        }
+        if(i<45)await wait(1000,undefined,{signal});
+      }
+      record('未确认后台送达，请手动打开新会话核对队列');
+    });
+    if(receipt){
+      try{await codex.syncTitle(opts,job.id,child,names.label(series,1));}catch{/* Delivery is final. */}
+    }
+    return receipt || {child,delivered:false};
   }catch(e){
-    record(signal?.aborted?'已暂停，请核对已有队列':'续接未完成，请核对记录',{code:e.code||'handoff'});
+    record(receipt?'已送达，后台运行中断，请手动核对会话':
+      signal?.aborted?'已暂停，请核对已有队列':'续接未完成，请核对记录',{code:e.code||'handoff'});
     throw e;
   }
 }

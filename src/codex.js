@@ -39,8 +39,13 @@ async function session(options, action) {
     let m;
     try { m = JSON.parse(line); } catch { return; }
     if (m.method && m.id != null) {
-      // This client only handles thread metadata, goals and queues. Never approve tools or login requests.
+      // Background delivery must never approve tools, provide answers or log in.
       write({id:m.id, error:{code:-32601,message:'Not supported by the handoff client'}});
+      options.onInteraction?.();
+      return;
+    }
+    if (m.method==='turn/started' || m.method==='turn/completed') {
+      options.onTurn?.(m.params?.threadId,m.params?.turn?.id,m.method==='turn/started');
       return;
     }
     const handler = pending.get(m.id);
@@ -102,8 +107,8 @@ async function create(options, job, series = names.series(options.home,job)) {
   });
 }
 
-// Queue only after the creating app-server releases the thread. Its next owner
-// must be the native editor in this project, which will consume the queued input.
+// Queue only after the creating app-server releases the thread. The next
+// owner consumes this single input on resume, without a second turn/start.
 async function enqueue(options, source, child) {
   if (!idOK(child) || child === source) throw Error('新会话编号无效');
   const text = command(source);
@@ -119,16 +124,17 @@ async function enqueue(options, source, child) {
   });
 }
 
-// A stalled editor may have a bound Goal but never consume its original input.
-// This probe is read-only; never send a second request or resume via a helper.
-async function stillQueued(options, source, child, id) {
+async function queueMatches(call, source, child, id) {
   if (![source,child,id].every(idOK) || source===child) return false;
-  return session(options, async call => {
-    const {data}=await call('thread/queue/list',{threadId:child});
-    const item=data?.[0];
-    return data?.length===1 && item?.clientUserMessageId===id && item.input?.length===1 &&
-      item.input[0].type==='text' && item.input[0].text===command(source);
-  });
+  const {data}=await call('thread/queue/list',{threadId:child});
+  const item=data?.[0];
+  return data?.length===1 && item?.clientUserMessageId===id && item.input?.length===1 &&
+    item.input[0].type==='text' && item.input[0].text===command(source);
+}
+
+// A stalled editor may have a bound Goal but never consume its original input.
+async function stillQueued(options, source, child, id) {
+  return session(options, call=>queueMatches(call,source,child,id));
 }
 
 // In legacy history mode the first user message overwrites SQLite's title
@@ -151,4 +157,4 @@ async function syncTitle(options, source, child, name) {
   });
 }
 
-module.exports = {session, create, enqueue, stillQueued, syncTitle};
+module.exports = {session, create, enqueue, queueMatches, stillQueued, syncTitle};

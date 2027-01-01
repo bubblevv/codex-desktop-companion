@@ -7,6 +7,7 @@ const {DatabaseSync}=require('node:sqlite');
 const {spawnSync}=require('node:child_process');
 const detect=require('../../src/detect'),handoff=require('../../src/handoff');
 const desk=require('../core');
+const codex=require('../../src/codex');
 
 const cap='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-6.3-astra; upstream_status: HTTP 400; cause: 当前会话已达 80 轮上限，请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定。';
 function fixture(t) {
@@ -297,4 +298,61 @@ test('source permission changes, a new input, a later stop and an abort all canc
     await desk.deliver({...f,since:f.now-1,signal:control.signal,active:()=>true},job);
   }
   assert.equal(handoff.history(f.storage).length,0);
+});
+
+test('the background owner only consumes the exact original queued input',async()=>{
+  const source=randomUUID(),child=randomUUID(),id=randomUUID();
+  const text='codex resume '+source;
+  const item={clientUserMessageId:id,input:[{type:'text',text}]};
+  const matches=data=>codex.queueMatches(async(method,params)=>{
+    assert.equal(method,'thread/queue/list');
+    assert.deepEqual(params,{threadId:child});
+    return {data};
+  },source,child,id);
+  assert.equal(await matches([item]),true);
+  for(const data of [[],[item,item],[{...item,clientUserMessageId:randomUUID()}],
+    [{...item,input:[...item.input,...item.input]}],[{...item,input:[{type:'text',text:text+'!'}]}],
+    [{...item,input:[{type:'other',text}]}]])assert.equal(await matches(data),false);
+});
+
+for(const situation of ['queue changed','source changed','resume failed','confirmed then failed'])
+test('background handoff never opens a link or resends when '+situation,async t=>{
+  const f=fixture(t),source=f.add(),messageId=randomUUID();
+  const [job]=desk.failures(f.home,f.roots,f.now-1,f.now,new Map());
+  const previous=randomUUID();
+  // A later failure record must not make an hour-old handoff look brand new.
+  handoff.claim(f.storage,previous)({source:previous,child:job.id,time:f.now,deliveredAt:f.now-3600000});
+  let child,queued=0,resumes=0,opens=0,receipts=0;
+  t.mock.method(codex,'create',async()=>{
+    child=f.add(desk.client,'续接',{first_user_message:''});
+    return child.id;
+  });
+  t.mock.method(codex,'enqueue',async()=>{queued++;return messageId;});
+  t.mock.method(codex,'syncTitle',async()=>{});
+  t.mock.method(codex,'session',async(opts,run)=>run(async(method,params)=>{
+    assert.equal(params.threadId,child.id);
+    if(method==='thread/queue/list'){
+      if(situation==='source changed')f.db.prepare('UPDATE threads SET archived=1 WHERE id=?').run(source.id);
+      return {data:situation==='queue changed'?[]:[{clientUserMessageId:messageId,
+        input:[{type:'text',text:detect.command(source.id)}]}]};
+    }
+    if(method==='thread/resume'){
+      resumes++;
+      assert.equal(params.excludeTurns,true);
+      if(situation==='resume failed')throw Error('native unavailable');
+      f.db.prepare('UPDATE threads SET first_user_message=? WHERE id=?').run(detect.command(source.id),child.id);
+      return {thread:{id:child.id}};
+    }
+    assert.equal(method,'thread/read');
+    assert.equal(params.includeTurns,false);
+    return {thread:{id:child.id,status:{type:'systemError'}}};
+  }));
+  const run=()=>desk.deliver({...f,since:f.now-1,active:()=>true,open:()=>opens++,onDelivered:()=>receipts++},job);
+  if(situation==='resume failed')await assert.rejects(run(),/native unavailable/);
+  else assert.equal((await run()).delivered,situation==='confirmed then failed');
+  await run();
+  assert.equal(queued,1);
+  assert.equal(resumes,situation.includes('failed')?1:0);
+  assert.equal(receipts,situation==='confirmed then failed'?1:0);
+  assert.equal(opens,0);
 });

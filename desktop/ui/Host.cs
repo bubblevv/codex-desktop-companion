@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 namespace Pirten {
   public class Item {
-    public string id, label, folder, state, time, source, child, message;
+    public string id, label, folder, state, time, source, child, message, turn;
     public Item[] rounds;
   }
   public class GatewayStatus {
@@ -28,8 +28,7 @@ namespace Pirten {
     public int pausedCount,pending;
     public string latest,problem;
     public string @event;
-    public bool background;
-    public Item[] choices, items;
+    public Item[] choices, items, running;
     public Item last;
   }
 

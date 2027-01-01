@@ -98,6 +98,18 @@ namespace Pirten {
         }
       }
       var treeItem=Entry(list,"任务树…",ShowTasks);
+      if(snapshot.running!=null && snapshot.running.Length>0){
+        var stop=Entry(list,"停止后台续接",null);stop.Enabled=true;
+        foreach(var current in snapshot.running){
+          var task=current;
+          string label=Cut(task.folder,16)+"  /  "+Cut(task.label,26)+"    "+task.id.Substring(28);
+          Entry(stop.DropDownItems,label,()=>{
+            if(MessageBox.Show("停止这个后台任务的当前轮次？\n"+label,Text,
+              MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+              Send(new{op="interrupt",id=task.id,turn=task.turn});
+          });
+        }
+      }
       if(snapshot.latest!=null){
         var latest=Entry(list,"打开最新一轮",()=>Open(snapshot.latest));
         latest.Enabled=snapshot.latest!=snapshot.id;
@@ -106,7 +118,7 @@ namespace Pirten {
       list.Add(new ToolStripSeparator());
       var master=Entry(list,"自动续接总开关",()=>Send(new{op="global",enabled=!snapshot.globalEnabled}));
       master.Checked=snapshot.globalEnabled;
-      master.ToolTipText="默认对所有本地项目开启。关闭后暂停全部项目，仍然保留各项目设置。";
+      master.ToolTipText="关闭后暂停新的续接，保留各项目设置。已开始的任务可在“停止后台续接”中单独停止。";
       var gateway=Entry(list,"模型请求脱敏",()=>Send(new{op="gateway",enabled=!snapshot.gatewayEnabled}));
       gateway.Checked=snapshot.gatewayEnabled;
       gateway.ShortcutKeyDisplayString=!snapshot.gatewayEnabled?"已关闭":
@@ -141,7 +153,7 @@ namespace Pirten {
       StartupEntry(list);
       Entry(list,hidden?"显示统计条":"隐藏到托盘",()=>{hidden=!hidden;nextSend=DateTime.MinValue;});
       Entry(list,"退出桌面伴侣",()=>{
-        if(status.pending>0 && MessageBox.Show("仍有续接正在处理。退出后不会撤销已排队的输入，确定退出？",Text,
+        if(status.pending>0 && MessageBox.Show("仍有续接正在处理。退出会中断后台任务，已排队的输入不会撤销。确定退出？",Text,
           MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         Application.ExitThread();
       });
