@@ -48,6 +48,7 @@ function capNotice(error) {
     try { message=JSON.parse(message)?.error?.message; } catch { return; }
   }
   if (typeof message!=='string') return;
+  message=message.replace(/^GPT[ \t]+/i,'');
   // Keep both the unit and the reported limit when reading older sessions.
   const match=/^(?:当前会话已达\s*(80|100)\s*轮上限|本会话累计调用已达\s*(95|100)\s*次上限)[，,]\s*(.*?)[。.]?\s*$/.exec(message);
   if (match) {

@@ -37,6 +37,8 @@ async function serviceHandoff({base,home,requests,hold,startFailure,opts}){
   fs.mkdirSync(path.dirname(prefs),{recursive:true});
   fs.writeFileSync(prefs,JSON.stringify({enabled:true,paused:[],gatewayEnabled:false,queueOnly:true}));
   const original=randomUUID(),g=new (require('node:sqlite').DatabaseSync)(path.join(home,'.codex-global-state.sqlite'));
+  // The service can read the simulated route while the test switches pages.
+  g.exec('PRAGMA busy_timeout=3000');
   g.exec('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT)');
   const change=id=>g.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('desktop-last-route-v1',?)").run(JSON.stringify('/local/'+id));
   change(original);
@@ -92,6 +94,8 @@ async function serviceHandoff({base,home,requests,hold,startFailure,opts}){
 
 for(const [kind,notice,withGoal,service] of [
   ['95 calls via service after upgrade',callLimit,false,true],
+  ['GPT 100 calls via service', 'GPT '+callLimit.replace('95','100'),false,true],
+  ['GPT 100 rounds with a goal', 'GPT '+roundLimit.replace('80','100'),true],
   ['80 rounds without a goal',roundLimit,false],
   ['80 rounds with a goal',roundLimit,true],
   ['95 calls with a goal',callLimit,true]
