@@ -16,11 +16,15 @@ namespace Pirten {
     public string id, label, folder, state, time, source, child, message;
     public Item[] rounds;
   }
+  public class GatewayStatus {
+    public bool applied;
+  }
   public class Status : Item {
     public string mode, cwd, issue, total, today, cap;
     public int? calls, mainCalls, agentCalls, unknownCalls, users, assistant, hit, empty;
     public double? speed;
-    public bool enabled, byId, scanError,globalEnabled,local;
+    public bool enabled, byId, scanError,globalEnabled,gatewayEnabled,local;
+    public GatewayStatus gateway;
     public int pausedCount,pending;
     public string latest,problem;
     public string @event;

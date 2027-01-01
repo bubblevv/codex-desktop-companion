@@ -85,7 +85,7 @@ test('monitoring refuses missing or stale installed privacy dependencies',async 
   }
 });
 
-test('native project menu shows only the masked folder and sends the exact control path',
+test('native menu masks the project name and controls redaction even with automatic resume paused',
   {skip:process.platform!=='win32'},t=>{
     const folder=fs.mkdtempSync(path.join(os.tmpdir(),'companion-native-privacy-'));
     t.after(()=>fs.rmSync(folder,{recursive:true,force:true,maxRetries:3}));
@@ -102,8 +102,10 @@ test('native project menu shows only the masked folder and sends the exact contr
     assert.equal(compiled.status,0,compiled.stdout+compiled.stderr);
     fs.mkdirSync(path.join(folder,'desktop'));
     fs.writeFileSync(path.join(folder,'desktop','service.js'),
-      "const fs=require('node:fs'),path=require('node:path');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.op==='project')fs.writeFileSync(path.join(__dirname,'project.json'),JSON.stringify(m));});");
+      "const fs=require('node:fs'),path=require('node:path');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(['project','gateway'].includes(m.op))fs.writeFileSync(path.join(__dirname,m.op+'.json'),JSON.stringify(m));});");
     const result=spawnSync(executable,[],{windowsHide:true,encoding:'utf8',timeout:12000,
       env:{...process.env,PATH:path.dirname(process.execPath)+path.delimiter+process.env.PATH}});
     assert.equal(result.status,0,result.stderr||'native privacy check failed with code '+result.status);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder,'desktop','gateway.json'),'utf8')),
+      {op:'gateway',enabled:false});
   });

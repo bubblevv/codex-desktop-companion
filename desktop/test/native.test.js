@@ -9,7 +9,11 @@ const {setTimeout:delay}=require('node:timers/promises');
 const codex=require('../../src/codex'),goals=require('../../src/goals'),detect=require('../../src/detect');
 const handoff=require('../../src/handoff'),desk=require('../core');
 const bin=process.env.PIRTEN_TEST_CODEX;
-test('native desktop binary, terminal HTTP 400 to one queued thread, verified goal and automatic next request',
+for(const [kind,notice] of [
+  ['80 rounds','当前会话已达 80 轮上限，请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定。'],
+  ['95 calls','本会话累计调用已达 95 次上限，跨日不清零，重发也可能计次。请新开会话继续，已有合格记录不受影响。']
+])
+test('native desktop binary, terminal HTTP 400 at '+kind+' to one queued thread, verified goal and automatic next request',
   {skip:!bin,timeout:80000},async t=>{
     const root=fs.realpathSync(os.tmpdir()),base=fs.mkdtempSync(path.join(root,'pirten-desk-test-'));
     const home=path.join(base,'home'),cwd=path.join(base,'模拟工程'),storage=path.join(base,'handoffs');
@@ -22,7 +26,7 @@ test('native desktop binary, terminal HTTP 400 to one queued thread, verified go
       if(req.url!=='/v1/responses')return res.writeHead(404).end();
       requests.push(Buffer.concat(body).toString());
       if(requests.length===1) {
-        const message='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-5.4; upstream_status: HTTP 400; cause: 本会话累计调用已达 100 次上限，请新开会话继续';
+        const message='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-5.4; upstream_status: HTTP 400; cause: '+notice;
         return res.writeHead(400,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message,type:'invalid_request_error',upstream_status:400,endpoint:'/responses',provider:'Pirten 开发者计划'}}));
       }
       res.writeHead(200,{'Content-Type':'text/event-stream'});

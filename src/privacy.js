@@ -8,6 +8,12 @@ const rules = policy.rules.map(({pattern, replacement}) => {
   if (typeof pattern !== 'string' || !pattern.trim() || typeof replacement !== 'string') throw Error('脱敏规则无效');
   return {pattern:new RegExp(pattern, 'gi'), replacement};
 });
+if (!Array.isArray(policy.gateway_rules) || !policy.gateway_rules.length ||
+    typeof policy.gateway_key !== 'string' || !policy.gateway_key.trim()) throw Error('网关脱敏规则不可用');
+const gatewayRules = policy.gateway_rules.map(({pattern, replacement}) => {
+  if (typeof pattern !== 'string' || !pattern.trim() || typeof replacement !== 'string') throw Error('网关脱敏规则无效');
+  return {pattern:new RegExp(pattern, 'gi'), replacement};
+});
 const sensitiveKey = new RegExp('^(?:'+policy.sensitive_key+')$', 'i');
 const assignment = new RegExp('(?:^|[^A-Za-z0-9_])(?:'+policy.sensitive_key+')["\']?[ \\t]*(?:[:：=]|是|为)[ \\t]*','gi');
 
@@ -149,4 +155,48 @@ function redactValue(value) {
   }
   return value;
 }
-module.exports = {redact, containsSensitive, redactValue};
+
+const gatewayKey = new RegExp('^(?:'+policy.gateway_key+')$', 'i');
+const gatewayAssignment = new RegExp('(?:^|[^A-Za-z0-9_])(?:'+policy.gateway_key+')["\']?[ \t]*(?:[:：=]|是|为)[ \t]*["\']?','gi');
+
+// Outbound model requests use a narrower, high-confidence secret policy. Paths,
+// addresses and project identifiers stay intact so Codex can still work safely.
+function gatewayPlain(text) {
+  text=redactRecords(text);
+  for(const rule of gatewayRules) text=text.replace(rule.pattern,()=>rule.replacement);
+  gatewayAssignment.lastIndex=0;
+  let match, cursor=0, output='';
+  while((match=gatewayAssignment.exec(text))) {
+    const end=valueEnd(text,gatewayAssignment.lastIndex,match.index);
+    output+=text.slice(cursor,match.index)+'[redacted]';
+    cursor=Math.max(end,gatewayAssignment.lastIndex);
+    gatewayAssignment.lastIndex=cursor;
+  }
+  return output+text.slice(cursor);
+}
+
+function redactGateway(value) {
+  const text=String(value ?? '');
+  const view=decoded(text);
+  if(view!==text && gatewayPlain(view)!==view) return '[redacted]';
+  return gatewayPlain(text);
+}
+
+function isGatewaySensitiveKey(key) {
+  gatewayKey.lastIndex=0;
+  return gatewayKey.test(decoded(String(key ?? '')));
+}
+
+function redactGatewayValue(value) {
+  if (typeof value === 'string') return redactGateway(value);
+  if (Array.isArray(value)) return value.map(redactGatewayValue);
+  if (value && typeof value === 'object') {
+    if (sensitiveRecord(value)) return '[redacted]';
+    return Object.fromEntries(Object.entries(value).map(([key,item])=>[
+      key,isGatewaySensitiveKey(key)?'[redacted]':redactGatewayValue(item)]));
+  }
+  return value;
+}
+
+module.exports = {redact, containsSensitive, redactValue,
+  redactGateway, redactGatewayValue, isGatewaySensitiveKey};

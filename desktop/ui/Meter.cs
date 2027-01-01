@@ -32,6 +32,16 @@ namespace Pirten {
       }
     }
     const int WidthFull=78,WidthSmall=66;
+    const int CallLimit=95,RoundLimit=80,WarningMargin=5;
+    static string LimitHint(){
+      return "本地提醒    助手 "+RoundLimit+" 轮 / 调用 "+CallLimit+" 次，续接以上游报错为准";
+    }
+    static Color Accent(Status s){
+      if(s.scanError || !String.IsNullOrEmpty(s.problem) || s.cap!=null ||
+         s.calls>=CallLimit || s.assistant>=RoundLimit)return Red;
+      if(s.calls>=CallLimit-WarningMargin || s.assistant>=RoundLimit-WarningMargin)return Gold;
+      return !s.calls.HasValue || s.id==null ? Muted : Mint;
+    }
     static Size MeterSize(Status s,float d,bool small,bool minimal){
       bool idle=s.id==null || !s.calls.HasValue;
       int h=idle?118:minimal?124:small?211:365;
@@ -39,9 +49,10 @@ namespace Pirten {
     }
     static bool Render(Graphics g,Status s,float d,bool small,bool minimal){
       Size size=MeterSize(s,d,small,minimal);
-      int w=size.Width,h=size.Height,level=Math.Max(s.calls??0,s.assistant??0);
+      int w=size.Width,h=size.Height;
       bool idle=!s.calls.HasValue||s.id==null;
-      Color accent=s.scanError||!String.IsNullOrEmpty(s.problem)||s.cap!=null||level>=100?Red:level>=90?Gold:idle?Muted:Mint;
+      Color accent=Accent(s);
+      Color assistantInk=s.assistant>=RoundLimit ? Red : s.assistant>=RoundLimit-WarningMargin ? Gold : Ink;
       g.SmoothingMode=SmoothingMode.AntiAlias;
       g.Clear(Base);
       bool fits=true;
@@ -75,7 +86,7 @@ namespace Pirten {
         }else if(minimal){
           center("成功 "+Num(s.calls),48,12,accent,true);
           center("用户 "+Num(s.users),67,12,Ink,true);
-          center("助手 "+Num(s.assistant),86,12,Ink,true);
+          center("助手 "+Num(s.assistant),86,12,assistantInk,true);
         }else{
           Action<string,string,int,Color,int> metric=(caption,value,y,ink,px)=>{
             center(caption,y,11,Muted,false);
@@ -87,11 +98,11 @@ namespace Pirten {
           using(var fill=new SolidBrush(accent))
           using(var track=new SolidBrush(Rule)){
             g.FillRectangle(track,left,Px(d,79),bar,Px(d,2));
-            g.FillRectangle(fill,left,Px(d,79),Math.Min(100,s.calls.Value)*bar/100,Px(d,2));
+            g.FillRectangle(fill,left,Px(d,79),Math.Min(CallLimit,s.calls.Value)*bar/CallLimit,Px(d,2));
           }
           center("主"+Num(s.mainCalls)+"  子"+Num(s.agentCalls),94,11,Ink,true);
           metric("用户轮",Num(s.users),114,Ink,17);
-          metric("助手轮",Num(s.assistant),155,Ink,17);
+          metric("助手轮",Num(s.assistant),155,assistantInk,17);
           if(!small){
             line(193);
             metric("tok/s",Speed(s),210,Ink,15);
@@ -116,10 +127,13 @@ namespace Pirten {
       var samples=new[]{
         new Status{id="demo",calls=48,mainCalls=36,agentCalls=12,users=4,assistant=35,speed=33.9,hit=96,total="2.41",enabled=true},
         new Status{id="demo",calls=92,mainCalls=64,agentCalls=28,users=6,assistant=63,enabled=true},
-        new Status{id="demo",calls=100,mainCalls=100,agentCalls=0,users=10,assistant=101,enabled=true,pending=1},
+        new Status{id="demo",calls=84,mainCalls=81,agentCalls=3,users=10,assistant=80,enabled=true,pending=1},
         new Status{mode="同名会话，请选择"}
       };
-      bool fits=true;
+      bool fits=Accent(new Status{id="demo",calls=89,assistant=74})==Mint &&
+        Accent(new Status{id="demo",calls=90})==Gold && Accent(new Status{id="demo",calls=95})==Red &&
+        Accent(new Status{id="demo",calls=82,assistant=75})==Gold && Accent(samples[2])==Red &&
+        Accent(new Status{id="demo",calls=2,cap="context"})==Red;
       using(var sheet=new Bitmap(682,778))
       using(var surface=Graphics.FromImage(sheet)){
         surface.Clear(Color.FromArgb(240,243,248));

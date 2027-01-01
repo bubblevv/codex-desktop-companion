@@ -119,7 +119,7 @@ namespace Pirten {
         status.folder+"  /  "+MatchMode(status)+"\n"+CallSummary(status)+
         "\n主会话估算    用户 "+Num(status.users)+" 轮，助手 "+Num(status.assistant)+" 轮\n"+
         Speed(status)+" tok/s    命中 "+Percent(status)+"    会话 "+Money(status.total)+"    今日 "+Money(status.today)+
-        "\n成功次数含共享调用。主会话轮次包含上下文与工具步骤。";
+        "\n成功次数含共享调用。主会话轮次包含上下文与工具步骤。\n"+LimitHint();
       value+="\n"+(!String.IsNullOrEmpty(status.problem)?status.problem:
         !status.globalEnabled?"全部项目已暂停":status.id==null?"自动续接总开关已开启":
         status.enabled?"本项目自动续接已开启":"本项目自动续接已暂停");

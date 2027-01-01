@@ -76,16 +76,18 @@ namespace Pirten {
                 image.Save(args[0]+".png",System.Drawing.Imaging.ImageFormat.Png);
               }
             }
-            form.status.globalEnabled=form.status.enabled=form.status.local=true;
+            form.status.gatewayEnabled=form.status.globalEnabled=form.status.enabled=form.status.local=true;
             var popup=form.MakeMenu();
             check["projectCheck"]=false;
             check["globalCheck"]=false;
+            check["gatewayCheck"]=false;
             check["dismissAction"]=false;
             check["startupMenu"]=false;
             foreach(ToolStripItem entry in popup.Items){
               if(entry.Text=="开机静默启动")check["startupMenu"]=true;
               if(entry.Text=="本项目自动续接")check["projectCheck"]=((ToolStripMenuItem)entry).Checked;
               if(entry.Text=="自动续接总开关")check["globalCheck"]=((ToolStripMenuItem)entry).Checked;
+              if(entry.Text=="模型请求脱敏")check["gatewayCheck"]=((ToolStripMenuItem)entry).Checked;
               if(entry.Text=="关闭菜单")check["dismissAction"]=entry.Enabled;
             }
             foreach(ToolStripItem entry in popup.Items){
@@ -103,11 +105,11 @@ namespace Pirten {
             if(original==target)form.Tick();
             check["hidden"]=!form.Visible && form.hidden;
             popup.Dispose();
-            var root=new Item{id=Guid.NewGuid().ToString(),label="桌面伴侣功能优化",folder="Demo",rounds=new[]{
+            var root=new Item{id=Guid.NewGuid().ToString(),label="桌面伴侣功能优化",folder="WebBot",rounds=new[]{
               new Item{id=Guid.NewGuid().ToString(),label="桌面伴侣功能优化 · 第 2 轮",time="12-31 16:20"},
               new Item{id=Guid.NewGuid().ToString(),label="桌面伴侣功能优化 · 第 3 轮",time="12-31 17:40"}
             }};
-            var other=new Item{id=Guid.NewGuid().ToString(),label="统计与用量核对",folder="Demo",rounds=new[]{
+            var other=new Item{id=Guid.NewGuid().ToString(),label="统计与用量核对",folder="WebBot",rounds=new[]{
               new Item{id=Guid.NewGuid().ToString(),label="统计与用量核对 · 第 2 轮",time="12-31 15:30"}
             }};
             using(var view=new SampleTree(new[]{root,other},root.rounds[0].id)){

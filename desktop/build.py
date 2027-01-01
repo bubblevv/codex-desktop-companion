@@ -9,13 +9,13 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.2.5'
+VERSION = json.loads((ROOT/'package.json').read_text('utf8'))['version']
 NAME = 'Codex-Desktop-Companion-' + VERSION
 FILES = [
-    'package.json','desktop/core.js','desktop/service.js','desktop/README.md',
+    'package.json','desktop/core.js','desktop/service.js','desktop/gateway.js','desktop/README.md',
     'tools/install_skill.py','rules/resume-text-only.md',
     *('counter/'+s+'.js' for s in ('meter','sessions','rounds')),
-    *('src/'+s+'.js' for s in ('codex','names','detect','goals','handoff','privacy')),
+    *('src/'+s+'.js' for s in ('codex','names','detect','goals','handoff','privacy','request-redaction')),
     *('skills/resume-text-only/'+s for s in ('SKILL.md','agents/openai.yaml','scripts/cap.json',
         'scripts/resume_text_only.py','scripts/resume_legacy.py','scripts/privacy.py','scripts/privacy_rules.json',
         'scripts/safe_output.py'))
@@ -55,7 +55,7 @@ def build(output,verify,smoke=False):
         for name in FILES:
             src=ROOT/name
             if not src.is_file():
-                raise FileNotFoundError(f'缺少 {name}。构建需要 codex-rounds 项目位于 counter 目录。')
+                raise FileNotFoundError(f'缺少 {name}。请检查桌面伴侣源码是否完整。')
             dest=stage/name
             dest.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(src,dest)

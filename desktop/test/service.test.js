@@ -8,6 +8,80 @@ const {randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const desk=require('../core');
 
+async function withService(home,callback,options={}){
+  const proc=spawn(process.execPath,['--no-warnings',path.resolve(__dirname,'../service.js')],{
+    windowsHide:true,env:{...process.env,USERPROFILE:home,HOME:home,LOCALAPPDATA:home,APPDATA:home,CODEX_HOME:home,
+      PIRTEN_DESKTOP_READONLY:options.readOnly?'1':'0',PIRTEN_GATEWAY_DISABLE:options.port?'0':'1',
+      PIRTEN_GATEWAY_PORT:String(options.port||0)},timeout:12000});
+  const lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]();
+  const closed=new Promise(resolve=>proc.on('close',resolve));
+  try{
+    await callback(async op=>{
+      if(op)proc.stdin.write(JSON.stringify(op)+'\n');
+      const {value}=await lines.next();
+      assert.ok(value,'expected status from service');
+      assert.ok(!value.includes('不要导出正文'));
+      return JSON.parse(value);
+    });
+  }finally{proc.stdin.end();assert.equal(await closed,0);}
+}
+
+test('the independent gateway setting controls the real local route across restarts',async t=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'companion-route-'));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true,maxRetries:4}));
+  const dir=path.join(home,'Pirten','CodexCompanion');
+  fs.mkdirSync(dir,{recursive:true});
+  const prefs=path.join(dir,'monitor.json');
+  const config=path.join(home,'config.toml');
+  const original='model_provider="local"\n[model_providers.local]\nbase_url="http://127.0.0.1:15721/v1"\n';
+  fs.writeFileSync(config,original);
+  fs.writeFileSync(prefs,JSON.stringify({enabled:false,paused:[home]}));
+  fs.writeFileSync(path.join(dir,'gateway.json'),JSON.stringify({upstreamPort:15721}));
+  const reserved=require('node:net').createServer();
+  await new Promise((resolve,reject)=>reserved.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const port=reserved.address().port;
+  t.after(()=>{if(reserved.listening)reserved.close();});
+  const view={op:'view',visible:true};
+  const route=()=>fs.readFileSync(config,'utf8');
+  const run=callback=>withService(home,callback,{port});
+  await run(async send=>{
+    const notice=await send();
+    assert.equal(notice.event,'notice');
+    assert.match(notice.message,/占用/);
+    assert.equal(route(),original);
+    await new Promise(resolve=>reserved.close(resolve));
+    const first=await send(view);
+    assert.equal(first.globalEnabled,false);
+    assert.equal(first.gatewayEnabled,true);
+    assert.equal(first.gateway.running,false);
+    const next=await send({op:'global',enabled:true});
+    assert.equal(next.globalEnabled,true);
+    assert.equal(next.gateway.running,false,'the resume switch must not start a gateway');
+    assert.equal(route(),original);
+  });
+  await run(async send=>{
+    const first=await send(view);
+    assert.equal(first.gateway.applied,true);
+    assert.equal(route(),original.replace('15721',String(port)));
+    assert.equal((await send({op:'global',enabled:false})).gateway.applied,true);
+    const off=await send({op:'gateway',enabled:false});
+    assert.equal(off.globalEnabled,false);
+    assert.equal(off.gateway.running,false);
+    assert.equal((await send({op:'global',enabled:true})).gatewayEnabled,false);
+    assert.equal(route(),original);
+  });
+  await run(async send=>{
+    const next=await send(view);
+    assert.equal(next.globalEnabled,true);
+    assert.equal(next.gatewayEnabled,false);
+    assert.equal(next.pausedCount,1);
+    assert.equal(route(),original);
+    assert.equal((await send({op:'gateway',enabled:true})).gateway.applied,true);
+    assert.equal(route(),original.replace('15721',String(port)));
+  });
+  assert.equal(route(),original);
+});
+
 test('restricted source never becomes full access and unknown permission state is rejected',()=>{
   const profile=(type,approval_mode='never')=>desk.profile({approval_mode,sandbox_policy:JSON.stringify({type})});
   assert.deepEqual(profile('disabled'),{permissions:':danger-full-access',approvalPolicy:'never'});
@@ -34,22 +108,7 @@ test('default monitoring covers other projects, survives restarts and respects i
   const bin=path.join(home,'codex.exe');
   fs.writeFileSync(bin,'');
   const view=(title='测试项目',visible=true)=>({op:'view',title,visible,bin});
-  async function run(test,readOnly=false){
-    const proc=spawn(process.execPath,['--no-warnings',path.resolve(__dirname,'../service.js')],{
-      windowsHide:true,env:{...process.env,USERPROFILE:home,LOCALAPPDATA:home,APPDATA:home,CODEX_HOME:home,
-        PIRTEN_DESKTOP_READONLY:readOnly?'1':'0'},timeout:12000});
-    const lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]();
-    const closed=new Promise(resolve=>proc.on('close',resolve));
-    try{
-      await test(async op=>{
-        proc.stdin.write(JSON.stringify(op)+'\n');
-        const {value}=await lines.next();
-        assert.ok(value,'expected status from service');
-        assert.ok(!value.includes('不要导出正文'));
-        return JSON.parse(value);
-      });
-    }finally{proc.stdin.end();assert.equal(await closed,0);}
-  }
+  const run=(callback,readOnly=false)=>withService(home,callback,{readOnly});
   await run(async send=>{
     const first=await send(view());
     assert.equal(first.id,a.id);
@@ -57,6 +116,10 @@ test('default monitoring covers other projects, survives restarts and respects i
     assert.equal(first.calls,null);
     assert.equal(first.enabled,true);
     assert.equal(first.globalEnabled,true);
+    assert.equal(first.gatewayEnabled,true);
+    assert.equal((await send({op:'gateway',enabled:false})).gatewayEnabled,false);
+    assert.equal((await send(view())).gatewayEnabled,false);
+    assert.equal((await send({op:'gateway',enabled:true})).gatewayEnabled,true);
     assert.equal((await send({op:'project',...a,enabled:false})).enabled,false);
     add('新项目');
     assert.equal((await send(view('新项目'))).enabled,true);
@@ -66,6 +129,7 @@ test('default monitoring covers other projects, survives restarts and respects i
   });
   await run(async send=>{
     assert.equal((await send(view('新项目',false))).globalEnabled,false);
+    assert.equal((await send(view())).gatewayEnabled,true);
     assert.equal((await send(view('新项目'))).enabled,false);
     assert.equal((await send({op:'global',enabled:true})).enabled,true);
     assert.equal((await send(view())).enabled,false);
@@ -78,7 +142,7 @@ test('default monitoring covers other projects, survives restarts and respects i
   fs.mkdirSync(path.join(home,'sessions'));
   function cap(row,at){
     db.prepare('UPDATE threads SET updated_at=? WHERE id=?').run(Math.floor(Date.now()/1000),row.id);
-    const message='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-5.4; upstream_status: HTTP 400; cause: 本会话累计调用已达 100 次上限，请新开会话继续';
+    const message='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-5.4; upstream_status: HTTP 400; cause: 本会话累计调用已达 95 次上限，请新开会话继续';
     fs.writeFileSync(path.join(home,'sessions','rollout-'+row.id+'.jsonl'),JSON.stringify({
       timestamp:at.toISOString(),type:'event_msg',payload:{type:'task_complete',turn_id:randomUUID(),error:{message}}
     })+'\n');

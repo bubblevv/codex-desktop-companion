@@ -29,6 +29,24 @@ namespace Pirten {
           var sent=new JavaScriptSerializer().Deserialize<Status>(File.ReadAllText(receipt));
           if(sent.cwd!=cwd || sent.id!=form.status.id || sent.enabled)return 5;
         }
+        // The tray can control redaction even when there is no active project.
+        foreach(bool applied in new[]{false,true}){
+          form.status=new JavaScriptSerializer().Deserialize<Status>(
+            "{\"globalEnabled\":false,\"gatewayEnabled\":true,\"gateway\":{\"applied\":"+
+            (applied?"true":"false")+"}}");
+          using(var popup=form.MakeMenu()){
+            ToolStripMenuItem gateway=null;
+            foreach(ToolStripItem item in popup.Items){
+              if(item.Text=="模型请求脱敏")gateway=item as ToolStripMenuItem;
+            }
+            if(gateway==null || !gateway.Enabled || !gateway.Checked)return 6;
+            if(gateway.ShortcutKeyDisplayString!=(applied?"已接入":"未接入"))return 7;
+            if(applied)gateway.PerformClick();
+          }
+        }
+        string toggle=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"desktop","gateway.json");
+        for(int i=0;i<100 && !File.Exists(toggle);i++)Thread.Sleep(20);
+        if(!File.Exists(toggle))return 8;
       }
       return 0;
     }

@@ -81,6 +81,7 @@ namespace Pirten {
         Entry(list,Cut(snapshot.folder,20)+"    "+MatchMode(snapshot),null);
         Entry(list,CallSummary(snapshot),null);
         Entry(list,"主会话估算    用户 "+Num(snapshot.users)+" 轮 / 助手 "+Num(snapshot.assistant)+" 轮",null);
+        Entry(list,LimitHint(),null);
         Entry(list,Speed(snapshot)+" tok/s     命中 "+Percent(snapshot)+"     本次 "+Money(snapshot.total)+"     今日 "+Money(snapshot.today),null);
       }else Entry(list,snapshot.mode??"等待桌面端",null);
       list.Add(new ToolStripSeparator());
@@ -106,6 +107,12 @@ namespace Pirten {
       var master=Entry(list,"自动续接总开关",()=>Send(new{op="global",enabled=!snapshot.globalEnabled}));
       master.Checked=snapshot.globalEnabled;
       master.ToolTipText="默认对所有本地项目开启。关闭后暂停全部项目，仍然保留各项目设置。";
+      var gateway=Entry(list,"模型请求脱敏",()=>Send(new{op="gateway",enabled=!snapshot.gatewayEnabled}));
+      gateway.Checked=snapshot.gatewayEnabled;
+      gateway.ShortcutKeyDisplayString=!snapshot.gatewayEnabled?"已关闭":
+        snapshot.gateway!=null && snapshot.gateway.applied?"已接入":"未接入";
+      gateway.ToolTipText="默认开启，适用于共用当前 Codex → CC Switch 路由的所有供应商。"+
+        "\n接入状态以本机路由配置为准。切换后如未生效，请重启 ChatGPT 桌面端。";
       if(snapshot.id!=null){
         var project=Entry(list,"本项目自动续接",()=>Send(new{op="project",id=snapshot.id,cwd=snapshot.cwd,enabled=!snapshot.enabled}));
         project.Checked=snapshot.enabled;

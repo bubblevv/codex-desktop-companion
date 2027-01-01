@@ -90,5 +90,48 @@
       "pattern": "/(?:home|Users|root|private|workspace|workspaces|tmp|var|etc|opt|mnt|srv|data|Volumes)/[^\\r\\n\"'<>]*",
       "replacement": "[redacted]"
     }
+  ],
+  "gateway_key": "(?:[a-z0-9]+[_-])*[a-z0-9]*(?:password|passwd|pwd|passphrase|api[ _-]?key|access[ _-]?token|refresh[ _-]?token|auth[ _-]?token|token|secret|client[ _-]?secret|private[ _-]?key|secret[ _-]?key|session[ _-]?key|account[ _-]?key)|登录口令|登录密码|数据库密码|密码|口令|密钥|令牌|访问令牌|私钥",
+  "gateway_rules": [
+    {
+      "pattern": "(?:^|[^A-Za-z0-9_])(?:jdbc:)?(?:sqlserver|mssql|postgres(?:ql)?|mysql|mariadb|mongodb(?:\\+srv)?|redis|rediss|oracle|amqp|amqps)://[^\\r\\n]*",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\\s\\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "(?:^|[^A-Za-z0-9_])(?:set-cookie|cookie|authorization|proxy-authorization)[\"']?\\s*[:=]\\s*[^\\r\\n]*",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "--(?:password|passwd|pwd|passphrase|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|token)(?:\\s+|=)(?:\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|$)|'(?:\\\\[\\s\\S]|[^'\\\\])*(?:'|$)|[^\\r\\n]*)",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "(?:^|[^A-Za-z0-9_])(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]+",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "(?:^|[^A-Za-z0-9_])(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16})(?=$|[^A-Za-z0-9_])",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "(?:^|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+(?=$|[^A-Za-z0-9_])",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "(?:^|[^A-Za-z0-9_])[A-Za-z][A-Za-z0-9+.-]*://[^/\\s\"'<>@]+@[^\\s\"'<>]+",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "(?:^|[^A-Za-z0-9_])(?:AIza[0-9A-Za-z_-]{30,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|dop_v1_[0-9a-f]{40,}|pypi-[A-Za-z0-9_-]{30,})(?=$|[^A-Za-z0-9_])",
+      "replacement": "[redacted]"
+    },
+    {
+      "pattern": "-----BEGIN PGP PRIVATE KEY BLOCK-----[\\s\\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)",
+      "replacement": "[redacted]"
+    }
   ]
 }

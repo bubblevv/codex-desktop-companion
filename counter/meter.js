@@ -3,7 +3,7 @@
 const {DatabaseSync} = require('node:sqlite');
 const {idOK,eligible,readDb,key} = require('./sessions');
 const {inputRounds} = require('./rounds');
-const limit = 100;
+const limits = Object.freeze({calls:95,rounds:80});
 
 function editorId(uri) {
   if (uri?.scheme!=='openai-codex') return;
@@ -41,17 +41,24 @@ function select(rows,editor,pinned,view={}) {
   return {mode:'请打开 Codex 会话或点击选择'};
 }
 
-function capKind(error) {
+function capNotice(error) {
   if (typeof error!=='string' || error.length>16384) return;
   let message=error.replace(/^上游错误\s*\(400\)\s*[:：]\s*/,'').trim();
   if (message.startsWith('{')) {
     try { message=JSON.parse(message)?.error?.message; } catch { return; }
   }
   if (typeof message!=='string') return;
-  // The provider can limit either cumulative calls or rounds. Keep its unit.
-  const match=/^(当前会话已达\s*100\s*轮上限|本会话累计调用已达\s*100\s*次上限)[，,]\s*请新开会话继续(?:（前面已(?:合格记录|完成对话)不受影响）)?[。.]?\s*$/.exec(message);
-  if (match) return match[1].includes('轮') ? 'rounds' : 'calls';
-  if (/^当前会话上下文已接近\s*250K\s*上限[，,]\s*请直接新开一个会话继续(?:（此前已完成的轮次会自动保留计入通过率）)?[。.]?\s*$/i.test(message)) return 'context';
+  // Keep both the unit and the reported limit when reading older sessions.
+  const match=/^(?:当前会话已达\s*(80|100)\s*轮上限|本会话累计调用已达\s*(95|100)\s*次上限)[，,]\s*(.*?)[。.]?\s*$/.exec(message);
+  if (match) {
+    const [,rounds,calls,notice]=match;
+    const short=/^请新开会话继续(?:（前面已(?:合格记录|完成对话)不受影响）)?$/.test(notice);
+    const full=rounds
+      ? '请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定'
+      : '跨日不清零，重发也可能计次。请新开会话继续，已有合格记录不受影响';
+    if (short || notice===full) return {kind:rounds?'rounds':'calls',value:Number(rounds||calls)};
+  }
+  if (/^当前会话上下文已接近\s*250K\s*上限[，,]\s*请直接新开一个会话继续(?:（此前已完成的轮次会自动保留计入通过率）)?[。.]?\s*$/i.test(message)) return {kind:'context'};
 }
 
 function localDay(now) {
@@ -112,9 +119,9 @@ function readCounts(file,ids,now=Date.now(),{includeUsage=false}={}) {
         // Concurrent streams can finish after the first rejection. Only another
         // explicit limit can change the reported reason, never a late 2xx.
         if (r.status===400 && (r.created_at ?? 0)>=capAt) {
-          const kind=capKind(r.error);
-          if (kind) {
-            cap=kind;
+          const notice=capNotice(r.error);
+          if (notice) {
+            cap=notice;
             capAt=r.created_at ?? 0;
           }
         }
@@ -149,7 +156,7 @@ function readCounts(file,ids,now=Date.now(),{includeUsage=false}={}) {
       const match=!tied && latest?.created_at && latest.input_tokens>0 && latest.output_tokens>0
         ? {at:latest.created_at,input:latest.input_tokens,output:latest.output_tokens,
            cached:latest.cache_read_tokens} : undefined;
-      return {successes,empty,attempts,cap,speed,input,cached,output,latest:match,
+      return {successes,empty,attempts,cap:cap?.kind,capLimit:cap?.value,speed,input,cached,output,latest:match,
         ...(usage?{usage}:{}),
         hit:complete && input>0 && cached<=input ? cached/input : undefined,
         cost:successes && Number.isFinite(cost) ? cost : undefined,
@@ -201,12 +208,14 @@ function usageText(reading,today) {
 function display(reading) {
   if (!reading?.attempts) return {text:'Codex —轮',level:'normal'};
   const {successes:calls,empty=0,cap,inputRounds}=reading;
-  const level=cap || calls>=limit ? 'error' : calls>=90 ? 'warning' : 'normal';
+  const rounds=(inputRounds?.branch ? inputRounds.main : inputRounds)?.assistant ?? 0;
+  const level=cap || calls>=limits.calls || rounds>=limits.rounds ? 'error'
+    : calls>=limits.calls-5 || rounds>=limits.rounds-5 ? 'warning' : 'normal';
   let text='Codex 成功'+calls+'次';
   if (inputRounds) text+=' · '+(inputRounds.branch?'子代理':'')+'估算 用户'+inputRounds.users+'轮/助手'+inputRounds.assistant+'轮';
   else if (empty) text+=' · 零用量'+empty+'次';
-  return {text,remaining:Math.max(0,limit-calls),level,
+  return {text,remaining:Math.max(0,limits.calls-calls),level,
     foreground:level==='normal' && (inputRounds?.assistant ?? calls-empty)>=15 ? 'testing.iconPassed' : undefined};
 }
 
-module.exports={editorId,projectThreads,select,readCounts,display,projectSpend,usageText,inputRounds};
+module.exports={editorId,projectThreads,select,readCounts,display,projectSpend,usageText,inputRounds,limits};

@@ -8,7 +8,7 @@ const {spawnSync}=require('node:child_process');
 const detect=require('../../src/detect'),handoff=require('../../src/handoff');
 const desk=require('../core');
 
-const cap='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-6.3-astra; upstream_status: HTTP 400; cause: 当前会话已达 100 轮上限，请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定。';
+const cap='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-6.3-astra; upstream_status: HTTP 400; cause: 当前会话已达 80 轮上限，请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定。';
 function fixture(t) {
   const root=fs.realpathSync(os.tmpdir());
   const home=fs.mkdtempSync(path.join(root,'desk-pirten-'));
@@ -43,6 +43,32 @@ function fixture(t) {
   }
   return {home,cwd,db,cc,roots,now,add,file,storage};
 }
+
+test('the desktop meter and final error agree on the 80-round and 95-call limits',async t=>{
+  const f=fixture(t);
+  const insert=f.cc.prepare("INSERT INTO proxy_request_logs VALUES(?,'codex','proxy',400,?,1,0,0,0,500,0)");
+  for(const [notice,kind] of [
+    [cap.split('cause: ')[1],'rounds'],
+    ['本会话累计调用已达 95 次上限，跨日不清零，重发也可能计次。请新开会话继续，已有合格记录不受影响。','calls'],
+    ['当前会话已达80轮上限，请新开会话继续','rounds'],
+    ['本会话累计调用已达95次上限，请新开会话继续','calls'],
+    ['当前会话已达 100 轮上限，请新开会话继续','rounds'],
+    ['本会话累计调用已达 100 次上限，请新开会话继续','calls'],
+    ['当前会话上下文已接近 250K 上限，请直接新开一个会话继续','context'],
+    ['当前会话已达 95 轮上限，请新开会话继续',undefined],
+    ['本会话累计调用已达 80 次上限，请新开会话继续',undefined],
+    ['当前会话已达 80 轮上限，请稍后重试',undefined]
+  ]){
+    const row=f.add();
+    const message=cap.replace(/cause: .+$/,'cause: '+notice);
+    fs.writeFileSync(row.rollout_path,fs.readFileSync(row.rollout_path,'utf8').replace(cap,message));
+    insert.run('codex_'+row.id,'上游错误 (400): '+JSON.stringify({error:{message:notice}}));
+    const reading=await desk.reading(f,desk.list(f.home),row,{});
+    assert.equal(reading.cap,kind,notice);
+    assert.equal(reading.calls,0);
+    assert.equal(desk.failures(f.home,f.roots,f.now-1,f.now,new Map()).some(j=>j.id===row.id),!!kind,notice);
+  }
+});
 
 test('desktop caps respect the root filter, VS Code never takes their children',t=>{
   const f=fixture(t), a=f.add(), b=f.add('pirten_desktop'), v=f.add('codex_vscode'), c=f.add('pirten_handoff');
