@@ -99,10 +99,14 @@ namespace Pirten {
       }
       var treeItem=Entry(list,"任务树…",ShowTasks);
       if(snapshot.running!=null && snapshot.running.Length>0){
+        var adjust=Entry(list,"追加指令",null);adjust.Enabled=true;
+        adjust.ToolTipText="选择正在后台运行的任务，直接调整当前轮次。";
+        adjust.DropDown.ItemClicked+=(s,e)=>{if(openingWindow!=null)openingWindow();};
         var stop=Entry(list,"停止后台续接",null);stop.Enabled=true;
         foreach(var current in snapshot.running){
           var task=current;
           string label=Cut(task.folder,16)+"  /  "+Cut(task.label,26)+"    "+task.id.Substring(28);
+          Entry(adjust.DropDownItems,label,()=>ShowEditor(task)).ToolTipText=task.label;
           Entry(stop.DropDownItems,label,()=>{
             if(MessageBox.Show("停止这个后台任务的当前轮次？\n"+label,Text,
               MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
@@ -111,14 +115,22 @@ namespace Pirten {
         }
       }
       if(snapshot.latest!=null){
-        var latest=Entry(list,"打开最新一轮",()=>Open(snapshot.latest));
-        latest.Enabled=snapshot.latest!=snapshot.id;
-        latest.ToolTipText=latest.Enabled?"打开当前任务的最新续接会话":"当前已是最新一轮";
+        var active=Array.Find(snapshot.running??new Item[0],t=>t.id==snapshot.latest);
+        if(active!=null)Entry(list,"调整最新一轮",()=>ShowEditor(active));
+        else{
+          var latest=Entry(list,"打开最新一轮",()=>Open(snapshot.latest));
+          latest.Enabled=snapshot.latest!=snapshot.id;
+          latest.ToolTipText=latest.Enabled?"打开当前任务的最新续接会话":"当前已是最新一轮";
+        }
       }
       list.Add(new ToolStripSeparator());
       var master=Entry(list,"自动续接总开关",()=>Send(new{op="global",enabled=!snapshot.globalEnabled}));
       master.Checked=snapshot.globalEnabled;
       master.ToolTipText="关闭后暂停新的续接，保留各项目设置。已开始的任务可在“停止后台续接”中单独停止。";
+      var manual=Entry(list,"仅排队，点开后运行",()=>Send(new{op="queueOnly",enabled=!snapshot.queueOnly}));
+      manual.Checked=snapshot.queueOnly;
+      manual.ToolTipText="勾选后，新续接会等你打开会话，再由 ChatGPT 运行。可直接用原输入框调整。"+
+        "\n取消勾选后自动在后台运行，可在伴侣中追加指令。不会改变已开始的任务。";
       var gateway=Entry(list,"模型请求脱敏",()=>Send(new{op="gateway",enabled=!snapshot.gatewayEnabled}));
       gateway.Checked=snapshot.gatewayEnabled;
       gateway.ShortcutKeyDisplayString=!snapshot.gatewayEnabled?"已关闭":
@@ -185,8 +197,25 @@ namespace Pirten {
         };
       }
       tasks.SetCurrent(status.id);
+      tasks.SetRunning(status.running);
       Present(tasks);
       Send(new{op="tree"});
+    }
+    static string EditorKey(Item item){return item.id+"/"+item.turn;}
+    void ShowEditor(Item task){
+      if(disposed || task==null || task.turn==null)return;
+      SteerWindow editor;
+      string key=EditorKey(task);
+      if(!editors.TryGetValue(key,out editor)){
+        editor=new SteerWindow(task,packet=>{
+          if(!host.Alive)throw new InvalidOperationException();
+          host.Send(packet);
+        });
+        editors.Add(key,editor);
+        editor.FormClosed+=(s,e)=>editors.Remove(key);
+      }
+      if(status.running!=null)editor.UpdateTasks(status.running);
+      Present(editor);
     }
     void ShowHistory(){
       if(history==null){

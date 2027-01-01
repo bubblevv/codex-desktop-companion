@@ -116,6 +116,8 @@ test('default monitoring covers other projects, survives restarts and respects i
     assert.equal(first.calls,null);
     assert.equal(first.enabled,true);
     assert.equal(first.globalEnabled,true);
+    assert.equal(first.queueOnly,false);
+    assert.equal((await send({op:'queueOnly',enabled:true})).queueOnly,true);
     assert.equal(first.gatewayEnabled,true);
     assert.equal((await send({op:'gateway',enabled:false})).gatewayEnabled,false);
     assert.equal((await send(view())).gatewayEnabled,false);
@@ -129,6 +131,8 @@ test('default monitoring covers other projects, survives restarts and respects i
   });
   await run(async send=>{
     assert.equal((await send(view('新项目',false))).globalEnabled,false);
+    assert.equal((await send(view())).queueOnly,true);
+    assert.equal((await send({op:'queueOnly',enabled:false})).queueOnly,false);
     assert.equal((await send(view())).gatewayEnabled,true);
     assert.equal((await send(view('新项目'))).enabled,false);
     assert.equal((await send({op:'global',enabled:true})).enabled,true);

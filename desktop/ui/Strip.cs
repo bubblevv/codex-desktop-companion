@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -24,6 +25,7 @@ namespace Pirten {
     ContextMenuStrip menu;
     TaskTree tasks;
     HistoryWindow history;
+    readonly Dictionary<string,SteerWindow> editors=new Dictionary<string,SteerWindow>();
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override void WndProc(ref Message m){
@@ -93,8 +95,16 @@ namespace Pirten {
         // Replies may arrive after dismissal. Only a user click opens a window.
         case "history":if(history!=null)history.LoadItems(s.items);return;
         case "tree":if(tasks!=null)tasks.LoadItems(s.items);return;
+        case "steered":
+          SteerWindow editor;
+          if(editors.TryGetValue(EditorKey(s),out editor))editor.Receipt(s);
+          return;
         case "status":
           status=s;
+          if(s.running!=null){
+            if(tasks!=null)tasks.SetRunning(s.running);
+            foreach(var view in editors.Values)view.UpdateTasks(s.running);
+          }
           tray.Text=Text+" · "+(!String.IsNullOrEmpty(s.problem)||s.scanError?"续接异常":
             !s.globalEnabled?"续接已暂停":s.pausedCount>0?"自动续接（已排除 "+s.pausedCount+" 个项目）":"全部本地项目自动续接");
           UpdateTip();LayoutMeter();Invalidate();
@@ -103,6 +113,8 @@ namespace Pirten {
     }
     // Navigation is only initiated by an explicit menu or task tree action.
     void Open(string child){
+      var task=Array.Find(status.running??new Item[0],t=>t.id==child);
+      if(task!=null){ShowEditor(task);return;}
       try{Process.Start(new ProcessStartInfo(Desktop.Link(child)){UseShellExecute=true});}
       catch{Notify("无法打开会话链接。请在 ChatGPT 中核对已排队的对话，勿重复发送。");}
     }
@@ -134,6 +146,7 @@ namespace Pirten {
           menu.Close(ToolStripDropDownCloseReason.AppFocusChange);
       }
       if(!host.Alive){
+        foreach(var view in editors.Values)view.Disconnect();
         timer.Stop();Hide();Notify("统计进程已退出。请重新启动桌面伴侣。");
         tray.Text=Text+" · 已断开";
         return;
@@ -215,6 +228,8 @@ namespace Pirten {
         disposed=true;timer.Stop();timer.Dispose();
         if(tasks!=null)tasks.Dispose();
         if(history!=null)history.Dispose();
+        foreach(var view in new List<SteerWindow>(editors.Values))view.Dispose();
+        editors.Clear();
         if(tray!=null){tray.Visible=false;tray.Dispose();}
         if(menu!=null)menu.Dispose();
         tip.Dispose();

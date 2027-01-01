@@ -85,22 +85,27 @@ test('monitoring refuses missing or stale installed privacy dependencies',async 
   }
 });
 
-test('native menu masks the project name and controls redaction even with automatic resume paused',
-  {skip:process.platform!=='win32'},t=>{
-    const folder=fs.mkdtempSync(path.join(os.tmpdir(),'companion-native-privacy-'));
+function compileForm(t,name){
+    const folder=fs.mkdtempSync(path.join(os.tmpdir(),'companion-native-'));
     t.after(()=>fs.rmSync(folder,{recursive:true,force:true,maxRetries:3}));
     const fx=path.join(process.env.WINDIR,'Microsoft.NET','Framework64','v4.0.30319');
     const refs=['System.dll','System.Core.dll','System.Web.Extensions.dll','System.Drawing.dll','Microsoft.CSharp.dll',
       'System.Windows.Forms.dll','WPF/WindowsBase.dll','WPF/UIAutomationClient.dll','WPF/UIAutomationTypes.dll'];
-    const executable=path.join(folder,'UiPrivacy.exe');
+    const executable=path.join(folder,'Ui'+name+'.exe');
     const ui=path.resolve(__dirname,'../ui');
     const compiled=spawnSync(path.join(fx,'csc.exe'),['/nologo','/target:winexe','/platform:x64','/optimize+',
       '/codepage:65001','/warn:4','/warnaserror+','/nowarn:0649','/main:Pirten.Strip','/out:'+executable,
-      ...refs.map(r=>'/r:'+path.join(fx,r)),path.join(__dirname,'Privacy.cs'),
+      ...refs.map(r=>'/r:'+path.join(fx,r)),path.join(__dirname,name+'.cs'),
       ...fs.readdirSync(ui).filter(name=>name.endsWith('.cs')).map(name=>path.join(ui,name))],
       {windowsHide:true,encoding:'utf8',timeout:20000});
     assert.equal(compiled.status,0,compiled.stdout+compiled.stderr);
     fs.mkdirSync(path.join(folder,'desktop'));
+    return {folder,executable};
+}
+
+test('native menu masks the project name and controls redaction even with automatic resume paused',
+  {skip:process.platform!=='win32'},t=>{
+    const {folder,executable}=compileForm(t,'Privacy');
     fs.writeFileSync(path.join(folder,'desktop','service.js'),
       "const fs=require('node:fs'),path=require('node:path');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(['project','gateway'].includes(m.op))fs.writeFileSync(path.join(__dirname,m.op+'.json'),JSON.stringify(m));});");
     const result=spawnSync(executable,[],{windowsHide:true,encoding:'utf8',timeout:12000,
@@ -108,4 +113,20 @@ test('native menu masks the project name and controls redaction even with automa
     assert.equal(result.status,0,result.stderr||'native privacy check failed with code '+result.status);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder,'desktop','gateway.json'),'utf8')),
       {op:'gateway',enabled:false});
+  });
+
+test('native steering window matches acknowledgements, protects drafts and never retargets a new turn',
+  {skip:process.platform!=='win32'},t=>{
+    const {folder,executable}=compileForm(t,'Steer');
+    fs.writeFileSync(path.join(folder,'desktop','service.js'),`
+      let sent=0;
+      require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+        const {op,id,turn,request,text}=JSON.parse(line);
+        if(op!=='steer')return;
+        const ok=text===['第一条\\r\\n保留草稿','第二条'][sent++];
+        console.log(JSON.stringify({event:'steered',id,turn,request,ok,message:'未发送，请修改'}));
+      });`);
+    const result=spawnSync(executable,[],{windowsHide:true,encoding:'utf8',timeout:15000,
+      env:{...process.env,PATH:path.dirname(process.execPath)+path.delimiter+process.env.PATH}});
+    assert.equal(result.status,0,result.stderr||'native steering check failed at step '+result.status);
   });

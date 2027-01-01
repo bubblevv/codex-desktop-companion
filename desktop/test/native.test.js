@@ -14,7 +14,7 @@ const roundLimit='当前会话已达 80 轮上限，请新开会话继续。上�
 const callLimit='本会话累计调用已达 95 次上限，跨日不清零，重发也可能计次。请新开会话继续，已有合格记录不受影响。';
 // Run the real monitor with a hidden strip. Testing deliver() alone would miss
 // a navigation event emitted by service.js after the delivery callback.
-async function hiddenHandoff({base,home,requests,hold,startFailure}){
+async function hiddenHandoff({base,home,requests,hold,startFailure,adjust,queueOnly,objective,opts}){
   const root=path.resolve(__dirname,'../..');
   fs.cpSync(path.join(root,'skills'),path.join(home,'skills'),{recursive:true});
   fs.copyFileSync(path.join(root,'rules/resume-text-only.md'),path.join(home,'AGENTS.md'));
@@ -23,42 +23,140 @@ async function hiddenHandoff({base,home,requests,hold,startFailure}){
     env:{...process.env,APPDATA:base,LOCALAPPDATA:base,CODEX_HOME:home,
       PIRTEN_DESKTOP_READONLY:'0',PIRTEN_GATEWAY_DISABLE:'1'}});
   const closed=new Promise(resolve=>proc.once('close',resolve));
-  const events=[];
-  let status;
+  const events=[],acks=[],trees=[];
+  let status,echoed=false;
   createInterface({input:proc.stdout}).on('line',line=>{
+    if(/调整甲|调整乙|wrong task|stale change/.test(line))echoed=true;
     const packet=JSON.parse(line);
-    events.push(packet.event);
+    if(packet.event==='tree')trees.push(packet.items);
+    else if(packet.event==='steered')acks.push(packet);
+    else events.push(packet.event);
     if(packet.event==='status')status=packet;
   });
   async function until(condition){
     for(let i=0;i<80 && proc.exitCode===null;i++){
       proc.stdin.write(JSON.stringify({op:'view',visible:false,bin})+'\n');
       await delay(200);
-      if(condition())return;
+      if(await condition())return;
     }
     assert.fail('missing hidden status, events: '+events.join(','));
   }
   try{
     await until(()=>status?.globalEnabled && !status.problem);
+    if(queueOnly){
+      proc.stdin.write(JSON.stringify({op:'queueOnly',enabled:true})+'\n');
+      await until(()=>status.queueOnly);
+    }
     const source=await startFailure();
+    if(queueOnly){
+      if(objective)await codex.session(opts,call=>call('thread/goal/set',{
+        threadId:source,objective,origin:'automatic',status:'active',tokenBudget:5555}));
+      await until(()=>status.last?.child && status.pending===0);
+      const child=status.last.child;
+      assert.match(status.last.message,/排队/);
+      assert.deepEqual(status.running,[]);
+      proc.stdin.write(JSON.stringify({op:'tree'})+'\n');
+      await until(()=>trees.length);
+      const waiting=trees[0].find(r=>r.id===source)?.rounds[0];
+      assert.equal(waiting?.id,child);
+      assert.equal(waiting.waiting,true);
+      if(objective)assert.equal(goals.read(home,child).token_budget,5555);
+      assert.equal(requests.length,1,'no model call before the desktop opens the thread');
+      await codex.session(opts,async call=>{
+        const {data}=await call('thread/queue/list',{threadId:child});
+        assert.equal(data.length,1);
+        assert.equal(data[0].input[0].text,detect.command(source));
+        hold.resolve();
+        await call('thread/resume',{threadId:child,excludeTurns:true});
+        await until(()=>requests.length===(objective?3:2));
+        await until(async ()=>(await call('thread/read',{threadId:child,includeTurns:false})).thread.status.type!=='active');
+        assert.ok(detect.started(home,{id:source,cwd:opts.cwd},child));
+        assert.ok(requests[1].includes(detect.command(source)));
+        assert.equal((await call('thread/queue/list',{threadId:child})).data.length,0);
+      });
+      if(objective)assert.ok(requests[2].includes(objective));
+      assert.equal(requests.length,objective?3:2);
+      proc.stdin.write(JSON.stringify({op:'tree'})+'\n');
+      await until(()=>trees.length===2);
+      const pickedUp=trees[1].find(r=>r.id===source)?.rounds[0];
+      assert.equal(pickedUp?.id,child);
+      assert.ok(!pickedUp.waiting);
+      return;
+    }
     await until(()=>status.running?.length===1 && requests.length>=2);
     assert.ok(requests[1].includes(detect.command(source)));
-    const child=status.running[0].id;
+    const {id:child,turn}=status.running[0];
+    if(adjust){
+      proc.stdin.write(JSON.stringify({op:'queueOnly',enabled:true})+'\n');
+      await until(()=>status.queueOnly);
+      assert.equal(status.running[0]?.turn,turn,'changing the preference must not stop a live task');
+      const send=async changes=>{
+        const packet={op:'steer',id:child,turn,request:randomUUID(),...changes};
+        const before=acks.length;
+        proc.stdin.write(JSON.stringify(packet)+'\n');
+        await until(()=>acks.length>before);
+        const ack=acks[before];
+        assert.equal(ack.request,packet.request);
+        assert.equal(ack.id,packet.id);
+        assert.equal(ack.turn,packet.turn);
+        assert.ok(!packet.text?.trim() || !JSON.stringify(ack).includes(packet.text));
+        return ack;
+      };
+      assert.equal((await send({turn:randomUUID(),text:'stale change'})).ok,false);
+      assert.equal((await send({id:randomUUID(),text:'wrong task'})).ok,false);
+      assert.equal((await send({text:'  '})).ok,false);
+      assert.equal((await send({text:'x'.repeat(12001)})).ok,false);
+      assert.equal((await send({text:'a\u0000b'})).ok,false);
+      assert.equal((await send({text:'\ud800'})).ok,false);
+      const sensitive=await send({text:['pass','word'].join('')+'='+randomUUID()});
+      assert.equal(sensitive.ok,false);
+      assert.match(sensitive.message,/敏感/);
+      const first={request:randomUUID(),text:'调整甲：先看界面'};
+      assert.equal((await send(first)).ok,true);
+      assert.equal((await send(first)).ok,false);
+      assert.equal((await send({text:'调整乙：保留草稿\n再验证'})).ok,true);
+      assert.equal(status.running[0]?.turn,turn);
+      assert.equal(requests.length,2);
+    }
     hold.resolve();
     await until(()=>status.pending===0);
     assert.equal(status.last.child,child);
     assert.match(status.last.message,/后台已确认送达/);
-    assert.equal(requests.length,2);
+    assert.equal(requests.length,adjust?3:2);
+    if(adjust){
+      const body=requests[2];
+      assert.equal(body.split('调整甲').length,2);
+      assert.equal(body.split('调整乙').length,2);
+      assert.ok(body.indexOf('调整甲')<body.indexOf('调整乙'));
+      assert.ok(!body.includes('stale change') && !body.includes('wrong task'));
+      const request=randomUUID(),before=acks.length;
+      proc.stdin.write(JSON.stringify({op:'steer',id:child,turn,request,text:'stale change'})+'\n');
+      await until(()=>acks.length>before);
+      assert.equal(acks[before].request,request);
+      assert.equal(acks[before].ok,false);
+      assert.match(acks[before].message,/已结束/);
+      assert.equal(echoed,false);
+      const history=path.join(base,'Code','User','globalStorage','paul-local.codex-pirten-full','handoffs');
+      const prefs=path.join(base,'Pirten','CodexCompanion','monitor.json');
+      for(const file of [path.join(history,source+'.jsonl'),prefs])
+        assert.ok(!/调整甲|调整乙|wrong task|stale change/.test(fs.readFileSync(file,'utf8')));
+      const reopened=await codex.session(opts,call=>call('thread/resume',{threadId:child,excludeTurns:true}));
+      assert.equal(reopened.thread.status.type,'idle');
+      assert.equal(requests.length,3);
+    }
   }finally{
     hold.resolve();
     proc.stdin.end();
     assert.equal(await closed,0);
+    assert.deepEqual(events.filter(e=>!['status','progress','notice'].includes(e)),[]);
   }
-  assert.deepEqual(events.filter(e=>!['status','progress','notice'].includes(e)),[]);
 }
 
-for(const [kind,notice,{withGoal=true,stop=false,hidden=false}={}] of [
+for(const [kind,notice,{withGoal=true,stop=false,hidden=false,adjust=false,queueOnly=false}={}] of [
   ['95 calls while another app is active',callLimit,{withGoal:false,hidden:true}],
+  ['two live adjustments',callLimit,{withGoal:false,hidden:true,adjust:true}],
+  ['manual desktop pickup',callLimit,{withGoal:false,hidden:true,queueOnly:true}],
+  ['manual desktop pickup with a goal',roundLimit,{hidden:true,queueOnly:true}],
   ['80 rounds without a goal',roundLimit,{withGoal:false}],
   ['95 calls with a manual stop',callLimit,{withGoal:false,stop:true}],
   ['80 rounds',roundLimit],
@@ -118,7 +216,8 @@ test('native background delivery at '+kind+' never navigates or closes a running
       }
       return threadId;
     });
-    if(hidden)return hiddenHandoff({base,home,requests,hold,startFailure});
+    if(hidden)return hiddenHandoff({base,home,requests,hold,startFailure,adjust,queueOnly,opts,
+      objective:withGoal?objective:null});
     const src=await startFailure();
     const failures=desk.failures(home,roots,since,Date.now(),new Map());
     if(!failures.length){
@@ -131,10 +230,12 @@ test('native background delivery at '+kind+' never navigates or closes a running
     assert.equal(job.id,src);
     if(withGoal)await codex.session(opts,call=>call('thread/goal/set',{threadId:src,objective,origin:'automatic',status:'active',tokenBudget:5555}));
     let opened=0,finished=false,interrupt,turnId,owner;
+    const updates=[];
     const ctl=new AbortController();
     const run=desk.deliver({home,cwd,bin,roots,storage,since,active:()=>true,signal:ctl.signal,
       onStart(child,cancel){owner=child;interrupt=cancel;},
       onTurn(id){turnId=id;},
+      onAssistant(message){updates.push(message);},
       open:()=>{opened++;throw Error('unexpected navigation');}},job).finally(()=>{finished=true;});
     run.catch(()=>{}); // The assertions below await the original rejection.
     try{
@@ -171,6 +272,7 @@ test('native background delivery at '+kind+' never navigates or closes a running
     assert.equal(!!handoff.history(storage)[0].interrupted,stop);
     assert.equal(requests.length,expected);
     if(stop)return;
+    assert.deepEqual(updates,['partial desktop progress']);
     await codex.session(opts,async call=>{
       const threadId=result.child;
       const {thread}=await call('thread/read',{threadId,includeTurns:false});

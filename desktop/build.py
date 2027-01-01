@@ -76,7 +76,7 @@ def build(output,verify,smoke=False):
         sources=[ROOT/filename for filename in FILES]+[ROOT/'desktop/build.py',
             *sorted((ROOT/'desktop/ui').glob('*.cs')),*sorted((ROOT/'desktop/test').glob('*.test.js')),
             *sorted((ROOT/'desktop/test').glob('test_*.py')),
-            ROOT/'desktop/test/Smoke.cs',ROOT/'desktop/test/Privacy.cs']
+            *sorted((ROOT/'desktop/test').glob('*.cs'))]
         with ZipFile(source,'w',compression=ZIP_DEFLATED,compresslevel=9) as z:
             for src in sources:
                 z.write(src,NAME+'/'+src.relative_to(ROOT).as_posix())

@@ -9,6 +9,7 @@ namespace Pirten {
     readonly Button open=new Button(),latest=new Button();
     readonly Label info=new Label();
     Item[] tasks;
+    Item[] running=new Item[0];
     string current;
     public string OpenId {get;private set;}
     public string SelectedId {
@@ -68,6 +69,10 @@ namespace Pirten {
       Shown+=(s,e)=>{if(Tree.SelectedNode!=null)Tree.SelectedNode.EnsureVisible();};
     }
     internal void SetCurrent(string id){current=id;}
+    internal void SetRunning(Item[] items){
+      running=items??new Item[0];
+      Selection();
+    }
     internal void LoadItems(Item[] items){
       tasks=items??new Item[0];
       Populate();
@@ -101,7 +106,7 @@ namespace Pirten {
           for(int i=0;i<rounds.Length;i++){
             var r=rounds[i];
             var node=new TreeNode("续 "+(i+1)+"       "+r.time+"       "+r.id.Substring(28)+
-              (i==rounds.Length-1?"       最新":"")+(r.id==current?"       当前":"")){
+              (i==rounds.Length-1?"       最新":"")+(r.id==current?"       当前":"")+(r.waiting?"       待打开":"")){
               Tag=r,ToolTipText=r.label+"    "+r.id};
             if(i==rounds.Length-1)node.ForeColor=Color.FromArgb(0,111,85);
             root.Nodes.Add(node);
@@ -118,8 +123,11 @@ namespace Pirten {
     }
     void Selection(){
       open.Enabled=latest.Enabled=SelectedId!=null;
+      bool active=Array.Exists(running,r=>r.id==SelectedId);
+      open.Text=active?"追加指令":"打开所选";
+      latest.Text=Array.Exists(running,r=>r.id==LatestId)?"调整最新一轮":"打开最新一轮";
       info.Text=SelectedId==null?(tasks.Length==0?"暂无本地任务":"没有匹配的任务"):
-        Tree.Nodes.Count+" 个任务    ·    双击打开会话";
+        active?"后台运行中    ·    双击追加指令":Tree.Nodes.Count+" 个任务    ·    双击打开会话";
     }
   }
 }

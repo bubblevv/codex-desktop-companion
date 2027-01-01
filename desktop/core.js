@@ -26,14 +26,23 @@ function failures(home,roots,since,now,seen){
 function current(home,roots,job,since){return detect.current(home,roots,job,since,scope);}
 const clean=value=>String(value||'').replace(/\s+/g,' ').trim();
 
-function list(home){
+function list(home,queued){
   const rows=detect.readDb(home,db=>db.prepare(
     "SELECT id,cwd,source,originator,thread_source,archived,agent_path,attached_thread_parent_id,rollout_path,"+
     "coalesce(nullif(name,''),CASE WHEN title<>first_user_message THEN title END) AS label,created_at,"+
+    "coalesce(first_user_message,'')='' AS empty, "+
     "CASE WHEN originator='pirten_desktop' AND length(first_user_message)=49 "+
     "AND substr(first_user_message,1,13)='codex resume ' THEN substr(first_user_message,14) END AS previous "+
     "FROM threads WHERE archived=0 AND source='vscode' AND originator IN (?,?,?) "+
     "ORDER BY updated_at DESC,id DESC").all(...clients));
+  // Before pickup there is no first message yet. Use only this companion's
+  // recorded pair for an empty child. taskTree also checks both project paths.
+  for(const r of rows){
+    if(r.empty && r.originator===client && r.thread_source===client && queued?.has(r.id)){
+      r.previous=queued.get(r.id);
+      r.waiting=true;
+    }
+  }
   return rows.filter(r=>r.cwd && scope.eligible(r,home,new Set([detect.key(r.cwd)])));
 }
 
@@ -221,21 +230,46 @@ async function deliver(options,job){
     const messageId=await codex.enqueue(opts,job.id,child);
     record('恢复消息已排队');
     if(!ready())return record('状态已变化，检查原队列，勿重复发送');
+    if(options.queueOnly){
+      // Do not resume here. The desktop must become the first owner when
+      // the user opens this thread and consumes the original queued input.
+      if(!await codex.stillQueued(opts,job.id,child,messageId) || !ready())
+        return record('队列或会话已变化，请手动核对，勿重复发送');
+      record('已排队，打开新会话后运行',{queueOnly:true});
+      return {child,queueOnly:true};
+    }
     // Check the exact queue on the same connection that will consume it.
     // Never open a desktop link, even if resume fails or the receipt is late.
-    let turnId,interrupted=false;
+    let turnId,interrupted=false,stopping=false;
     function onTurn(id,turn,started){
       if(id!==child || !detect.idOK(turn) || (!started && turn!==turnId))return;
       turnId=started?turn:undefined;
       options.onTurn?.(turnId);
     }
-    await codex.session({...opts,onInteraction:options.onInteraction,onTurn},async call=>{
+    function onAssistant(id,turn,message){
+      if(id===child && turnId && turn===turnId)options.onAssistant?.(message);
+    }
+    await codex.session({...opts,onInteraction:options.onInteraction,onTurn,onAssistant},async call=>{
       if(!await codex.queueMatches(call,job.id,child,messageId) || !ready())
         return record('状态已变化，检查原队列，勿重复发送');
+      // Only this connection owns the active turn. Steering on a second
+      // app-server would fail or start work in the wrong conversation.
+      function checkTurn(expected){
+        if(!turnId || turnId!==expected || stopping || interrupted || signal?.aborted)
+          throw Error('当前轮次已变化，请刷新菜单');
+      }
       options.onStart?.(child,async expected=>{
-        if(!turnId || turnId!==expected)throw Error('当前轮次已变化，请刷新菜单');
-        await call('turn/interrupt',{threadId:child,turnId});
-        interrupted=true;
+        checkTurn(expected);
+        stopping=true;
+        try{
+          await call('turn/interrupt',{threadId:child,turnId:expected});
+          interrupted=true;
+        }finally{stopping=false;}
+      },async (expected,request,text)=>{
+        checkTurn(expected);
+        const result=await call('turn/steer',{threadId:child,expectedTurnId:expected,
+          clientUserMessageId:request,input:[{type:'text',text}]});
+        if(result?.turnId!==expected)throw Error('没有确认追加指令');
       });
       const {thread}=await call('thread/resume',{threadId:child,excludeTurns:true});
       if(thread?.id!==child)throw Error('无法确认后台续接会话');

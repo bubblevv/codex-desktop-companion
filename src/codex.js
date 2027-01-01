@@ -48,6 +48,14 @@ async function session(options, action) {
       options.onTurn?.(m.params?.threadId,m.params?.turn?.id,m.method==='turn/started');
       return;
     }
+    if (m.method==='item/completed') {
+      const {threadId,turnId,item}=m.params||{};
+      // Only final, user-visible assistant items. Never preview tool output,
+      // reasoning, partial deltas or the user's own steering messages.
+      if(item?.type==='agentMessage' && typeof item.text==='string')
+        options.onAssistant?.(threadId,turnId,item.text);
+      return;
+    }
     const handler = pending.get(m.id);
     if (!handler) return;
     if (m.error) {
