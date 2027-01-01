@@ -7,14 +7,19 @@ namespace Pirten {
   // One ordinary per-user shortcut. Do not rewrite Windows' own disabled-app
   // flags, or recreate a shortcut the user intentionally removed.
   sealed class StartupLink {
-    const string Title="Codex 桌面伴侣";
-    const string Description="Codex 桌面伴侣 · 登录后静默启动";
+    const string Title="Pirten 专业版";
+    const string LegacyTitle="Codex 桌面伴侣";
+    const string Description=Title+" · 登录后静默启动";
+    const string LegacyDescription=LegacyTitle+" · 登录后静默启动";
     const string Arguments="--startup";
     readonly string file,marker,exe;
     public StartupLink(string startup,string settings,string application){
       if(String.IsNullOrEmpty(startup)||!Path.IsPathRooted(startup)||!Path.IsPathRooted(settings))
         throw new IOException("未找到 Windows 启动目录。");
-      file=Path.Combine(startup,Title+".lnk");
+      // Windows remembers whether an existing startup item is disabled by name.
+      // Reuse the previous shortcut on upgrade. Fresh installs use the new name.
+      string legacy=Path.Combine(startup,LegacyTitle+".lnk");
+      file=File.Exists(legacy)?legacy:Path.Combine(startup,Title+".lnk");
       marker=Path.Combine(settings,"startup.configured");
       exe=Path.GetFullPath(application);
     }
@@ -30,7 +35,8 @@ namespace Pirten {
       try{
         dynamic link=shell.CreateShortcut(file);
         try{
-          if(exists && (link.Description!=Description || link.Arguments!=Arguments))
+          bool legacy=Path.GetFileNameWithoutExtension(file)==LegacyTitle && link.Description==LegacyDescription;
+          if(exists && ((!legacy && link.Description!=Description) || link.Arguments!=Arguments))
             throw new IOException("启动目录中已有同名快捷方式，未覆盖。");
           if(save){
             link.TargetPath=exe;

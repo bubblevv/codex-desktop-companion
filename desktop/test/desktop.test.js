@@ -77,6 +77,134 @@ test('the desktop meter and final error agree on the 80-round and 95-call limits
   }
 });
 
+test('unified scanner respects linked roots and editor metadata, and deduplicates scans',t=>{
+  const f=fixture(t),deskRow=f.add(),user=f.add('codex_vscode'),child=f.add('pirten_handoff');
+  f.add('codex_vscode','模拟',{thread_source:'subagent'});
+  f.add('codex_vscode','模拟',{attached_thread_parent_id:user.id});
+  f.add('pirten_handoff','模拟',{thread_source:'user'});
+  const seen=new Map();
+  const scan=on=>desk.monitor(f.home,f.roots,f.now-5,f.now,seen,r=>on||!desk.isEditor(r));
+  assert.deepEqual(scan(false).map(r=>r.id),[deskRow.id]);
+  const jobs=scan(true);
+  assert.deepEqual(jobs.map(r=>r.id).sort(),[user.id,child.id].sort());
+  assert.ok(jobs.every(r=>desk.current(f.home,f.roots,r,f.now-5)));
+  assert.equal(scan(true).length,0);
+  assert.equal(desk.list(f.home,null,true).length,3);
+  assert.equal(desk.list(f.home).length,1);
+});
+
+test('one project switch controls both clients even when a menu takes focus',async t=>{
+  const {wire,address,tag}=require('../../vscode/wire');
+  const {setTimeout:delay}=require('node:timers/promises');
+  const {home,cwd,add}=fixture(t);
+  const desktop=add('codex_work_desktop','桌面任务'),editor=add('codex_vscode','编辑器任务');
+  const other=add('codex_vscode','另一项目',{cwd:path.join(home,'其他目录')});
+  const round=add('pirten_handoff','编辑器任务 · 第 2 轮',{first_user_message:detect.command(editor.id)});
+  const newer=add('pirten_handoff','另一项目 · 第 2 轮',{cwd:other.cwd,
+    first_user_message:detect.command(other.id),created_at:round.created_at+1});
+  const dir=path.join(home,'Pirten/CodexCompanion'),link=path.join(dir,'vscode-link.json');
+  fs.cpSync(path.resolve(__dirname,'../../skills'),path.join(home,'skills'),{recursive:true});
+  fs.copyFileSync(path.resolve(__dirname,'../../rules/resume-text-only.md'),path.join(home,'AGENTS.md'));
+  const extension='openai.chatgpt-0.0.1-win32-x64';
+  const bin=path.join(home,'.vscode/extensions',extension,'bin/windows-x86_64/codex.exe');
+  fs.mkdirSync(path.dirname(bin),{recursive:true});fs.writeFileSync(bin,'');
+  const proc=require('node:child_process').spawn(process.execPath,['--no-warnings',path.resolve(__dirname,'../service.js')],{
+    windowsHide:true,timeout:18000,env:{...process.env,CODEX_HOME:home,HOME:home,USERPROFILE:home,
+      APPDATA:home,LOCALAPPDATA:home,PIRTEN_GATEWAY_DISABLE:'1',PIRTEN_DESKTOP_READONLY:'0'}});
+  const closed=new Promise(resolve=>proc.once('close',resolve));
+  const packets=[],edit=[];
+  require('node:readline').createInterface({input:proc.stdout}).on('line',line=>packets.push(JSON.parse(line)));
+  const send=m=>proc.stdin.write(JSON.stringify(m)+'\n');
+    const view=(inEditor,executable=bin)=>send({op:'view',editor:inEditor,visible:true,bin:executable,
+      viewId:inEditor?2:1,
+    title:inEditor?'':desktop.name,windowId:inEditor?'editor':'desktop'});
+  const status=()=>packets.filter(m=>m.event==='status').at(-1);
+  const until=async fn=>{
+    for(let i=0;i<150;i++){if(fn())return;await delay(25);}
+    assert.fail('missing expected project/link status');
+  };
+  let socket;
+  try{
+    view(true,'');
+    await until(()=>fs.existsSync(link));
+    const {id}=JSON.parse(fs.readFileSync(link,'utf8'));
+    const root=tag(id,detect.key(cwd)),second=tag(id,detect.key(other.cwd));
+    socket=require('node:net').createConnection(address(id));
+    const notify=wire(socket,m=>edit.push(m));
+    const focus=(focused,active=editor.id)=>notify({op:'view',version:1,trusted:true,enabled:true,
+      extension,home:tag(id,detect.key(home)),roots:[root,second],active,focused});
+    focus(true);
+    await until(()=>status()?.id===editor.id&&status().enabled&&edit.at(-1)?.linked);
+    assert.equal(status().mode,'VS Code');
+    assert.equal(status().viewId,2);
+    assert.equal(edit.at(-1).latest,round.id);
+    assert.equal(edit.at(-1).root,root);
+    focus(true,null);
+    await until(()=>!status().id && edit.at(-1).latest===undefined);
+    focus(true,other.id);
+    await until(()=>status().id===other.id && edit.at(-1).latest===newer.id);
+    focus(true);
+    await until(()=>status().id===editor.id && edit.at(-1).latest===round.id);
+    focus(false);
+    await until(()=>!status().editorFocused);
+    assert.equal(status().id,editor.id);
+    send({op:'project',id:editor.id,cwd,enabled:false});
+    await until(()=>status().pausedCount===1&&edit.at(-1)?.partial);
+    assert.equal(status().enabled,false);
+    view(false);
+    await until(()=>status().id===desktop.id);
+    assert.equal(status().viewId,1);
+    assert.equal(status().enabled,false);
+    // The visible page can be a local VS Code thread opened in ChatGPT.
+    // Its identity, not another project's title, decides which meter to display.
+    const g=new DatabaseSync(path.join(home,'.codex-global-state.sqlite'));
+    try{
+      g.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)');
+      g.prepare("INSERT INTO settings VALUES('desktop-last-route-v1',?)").run(JSON.stringify('/local/'+editor.id));
+      const desktopPage=(viewId,title)=>send({op:'view',visible:true,windowId:'desktop',bin,viewId,title});
+      desktopPage(3,editor.name);
+      await until(()=>status().viewId===3);
+      assert.equal(status().id,editor.id);
+      assert.ok(status().byId && !status().enabled);
+      desktopPage(4,desktop.name);
+      await until(()=>status().viewId===4);
+      assert.equal(status().id,undefined);
+      assert.equal(status().matchIssue,'title');
+      assert.equal(status().calls,null);
+      g.exec('DELETE FROM settings');
+      view(false);
+      await until(()=>status().id===desktop.id);
+    }finally{g.close();}
+    const capNow=row=>fs.appendFileSync(row.rollout_path,JSON.stringify({timestamp:new Date().toISOString(),
+      type:'event_msg',payload:{type:'task_complete',turn_id:randomUUID(),error:{message:cap}}})+'\n');
+    capNow(desktop);capNow(editor);
+    await delay(650);
+    send({op:'project',id:desktop.id,cwd,enabled:true});
+    await until(()=>status().enabled&&!edit.at(-1)?.partial);
+    view(true);focus(true,other.id);
+    await until(()=>status().id===other.id);
+    send({op:'project',id:editor.id,cwd,enabled:false});
+    await until(()=>packets.at(-1)?.event==='notice');
+    assert.equal(status().pausedCount,0);
+    send({op:'global',enabled:false});
+    await until(()=>!status().globalEnabled && edit.at(-1)?.enabled===false);
+    capNow(editor);
+    await delay(150);
+    send({op:'global',enabled:true});
+    await until(()=>status().globalEnabled && edit.at(-1)?.enabled);
+    socket.end();
+    await until(()=>status().editorCount===0);
+    capNow(editor);
+    await delay(650);
+    assert.ok(!packets.some(p=>p.event==='progress'||p.pending>0));
+    assert.ok(!edit.some(p=>p.op==='open'));
+    assert.ok(!JSON.stringify(edit).includes(JSON.stringify(detect.key(cwd))));
+    assert.equal(handoff.history(path.join(home,'Code/User/globalStorage/paul-local.codex-pirten-full/handoffs')).length,0);
+  }finally{
+    socket?.destroy();proc.stdin.end();assert.equal(await closed,0);
+  }
+});
+
 test('desktop caps respect the root filter, VS Code never takes their children',t=>{
   const f=fixture(t), a=f.add(), b=f.add('pirten_desktop'), v=f.add('codex_vscode'), c=f.add('pirten_handoff');
   for(const change of [{agent_path:'/a'},{attached_thread_parent_id:a.id},{archived:1},{cwd:f.home},{thread_source:'subagent'}]) f.add(undefined,'忽略',change);

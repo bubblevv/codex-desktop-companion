@@ -1,5 +1,5 @@
 'use strict';
-// Only loopback; a completely separate profile, synthetic task and simulated desktop.
+// Only loopback. Each test has a separate profile, project and simulated model.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
@@ -93,6 +93,8 @@ async function serviceHandoff({base,home,requests,hold,startFailure,opts}){
 }
 
 for(const [kind,notice,withGoal,service] of [
+  ['VS Code without ChatGPT', 'GPT '+callLimit.replace('95','100'),false,'editor'],
+  ['VS Code with a goal', 'GPT '+roundLimit.replace('80','100'),true,'editor'],
   ['95 calls via service after upgrade',callLimit,false,true],
   ['GPT 100 calls via service', 'GPT '+callLimit.replace('95','100'),false,true],
   ['GPT 100 rounds with a goal', 'GPT '+roundLimit.replace('80','100'),true],
@@ -100,8 +102,8 @@ for(const [kind,notice,withGoal,service] of [
   ['80 rounds with a goal',roundLimit,true],
   ['95 calls with a goal',callLimit,true]
 ])
-test('desktop receives once before responding at '+kind,
-  {skip:!bin,timeout:80000},async t=>{
+test((service==='editor'?'editor picks up a single queued turn in ':'desktop receives once before responding at ')+kind,
+  {skip:service==='editor'?!process.env.PIRTEN_TEST_CODE:!bin,timeout:service==='editor'?160000:80000},async t=>{
     const root=fs.realpathSync(os.tmpdir()),base=fs.mkdtempSync(path.join(root,'pirten-desk-test-'));
     const home=path.join(base,'home'),cwd=path.join(base,'模拟工程'),storage=path.join(base,'handoffs');
     fs.mkdirSync(home);fs.mkdirSync(cwd);
@@ -109,11 +111,13 @@ test('desktop receives once before responding at '+kind,
     const requests=[],since=Date.now()-500,roots=new Set([detect.key(cwd)]);
     const objective='Prove the next automatic action in an isolated process';
     const hold=Promise.withResolvers(), expected=withGoal?3:2;
+    const allowFailure=Promise.withResolvers();
     const server=http.createServer(async(req,res)=>{
       const body=[];for await(const chunk of req)body.push(chunk);
       if(req.url!=='/v1/responses')return res.writeHead(404).end();
       requests.push(Buffer.concat(body).toString());
       if(requests.length===1) {
+        if(editor && withGoal)await allowFailure.promise;
         const message='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-5.4; upstream_status: HTTP 400; cause: '+notice;
         return res.writeHead(400,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message,type:'invalid_request_error',upstream_status:400,endpoint:'/responses',provider:'Pirten 开发者计划'}}));
       }
@@ -132,7 +136,7 @@ test('desktop receives once before responding at '+kind,
       res.end(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
     });
     t.after(async()=>{
-      server.closeAllConnections();server.close();
+      allowFailure.resolve();server.closeAllConnections();server.close();
       assert.equal(path.dirname(fs.realpathSync(base)),root);
       assert.ok(path.basename(base).startsWith('pirten-desk-test-'));
       await fs.promises.rm(base,{recursive:true,maxRetries:10,retryDelay:300});
@@ -142,18 +146,30 @@ test('desktop receives once before responding at '+kind,
       'model_provider="localmock"','model="gpt-5.4"','[model_providers.localmock]','name="localmock"',
       'base_url="http://127.0.0.1:'+server.address().port+'/v1"','wire_api="responses"',
       'requires_openai_auth=false','[analytics]','enabled=false',''].join('\n'));
-    const opts={home,cwd,bin,client:'codex_work_desktop'};
+    const editor=service==='editor';
+    const vscode=editor?require('./vscode.cjs'):null;
+    const target=editor?vscode.target():null;
+    const opts={home,cwd,bin:editor?target.bin:bin,client:editor?'codex_vscode':'codex_work_desktop'};
     const startFailure=()=>codex.session(opts,async call=>{
       const {thread}=await call('thread/start',{cwd,model:'gpt-5.4',modelProvider:'localmock',historyMode:'paginated',threadSource:'user',approvalPolicy:'never',permissions:':danger-full-access'});
       const threadId=thread.id;
       await call('thread/name/set',{threadId,name:'演示任务'});
       await call('turn/start',{threadId,input:[{type:'text',text:'mock desktop failure'}]});
+      // Attach the goal to the active request. Setting it after task_complete
+      // would start a new source turn, invalidating this cap by design.
+      if(editor && withGoal){
+        try{
+          await call('thread/goal/set',{threadId,objective,origin:'automatic',status:'active',tokenBudget:5555});
+        }finally{allowFailure.resolve();}
+      }
       for(let i=0;i<80;i++){
-        if(desk.failures(home,roots,since,Date.now(),new Map()).length)break;
+        if(desk.monitor(home,roots,since,Date.now(),new Map(),()=>true).length)break;
         await delay(100);
       }
       return threadId;
     });
+    if(editor)return vscode.check({base,home,cwd,requests,hold,startFailure,target,port:server.address().port,
+      objective:withGoal?objective:null});
     if(service)return serviceHandoff({base,home,requests,hold,startFailure,opts});
     const src=await startFailure();
     const failures=desk.failures(home,roots,since,Date.now(),new Map());

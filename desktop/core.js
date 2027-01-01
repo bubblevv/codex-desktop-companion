@@ -9,11 +9,18 @@ const codex=require('../src/codex'), handoff=require('../src/handoff');
 
 const client='pirten_desktop';
 const clients=new Set(['codex_work_desktop','Codex Desktop',client]);
+const editors=new Set(['codex_vscode',detect.CLIENT]);
+function isEditor(row){return editors.has(row?.originator);}
+function adapter(row){return isEditor(row)?detect.CLIENT:client;}
+function eligible(row,home,roots,allowed){
+  if(!row || !detect.eligible(row,home,roots,allowed) || !path.isAbsolute(row.cwd))return false;
+  return row.originator===adapter(row) ? row.thread_source===row.originator :
+    row.thread_source==null || row.thread_source==='user';
+}
 const scope={
   extra:', thread_source,sandbox_policy,approval_mode',
   eligible(r,home,roots){
-    return detect.eligible(r,home,roots,clients) && path.isAbsolute(r.cwd) &&
-      (r.originator===client ? r.thread_source===client : r.thread_source==null || r.thread_source==='user');
+    return eligible(r,home,roots,clients);
   },
   unchanged(row,job){
     return ['originator','thread_source','rollout_path','model','model_provider','project_id',
@@ -23,27 +30,33 @@ const scope={
 function failures(home,roots,since,now,seen){
   return roots.size===0?[]:detect.recent(home,roots,since,now,seen,scope);
 }
-function current(home,roots,job,since){return detect.current(home,roots,job,since,scope);}
+const unified={...scope,eligible:(r,h,roots)=>eligible(r,h,roots,isEditor(r)?editors:clients)};
+function monitor(home,roots,since,now,seen,connected){
+  return detect.recent(home,roots,since,now,seen,{...unified,eligible(r,h,keys){
+    return unified.eligible(r,h,keys) && connected(r);
+  }});
+}
+function current(home,roots,job,since){return detect.current(home,roots,job,since,unified);}
 const clean=value=>String(value||'').replace(/\s+/g,' ').trim();
 
-function list(home,queued){
+function list(home,queued,includeEditors=false){
   const rows=detect.readDb(home,db=>db.prepare(
     "SELECT id,cwd,source,originator,thread_source,archived,agent_path,attached_thread_parent_id,rollout_path,"+
     "coalesce(nullif(name,''),CASE WHEN title<>first_user_message THEN title END) AS label,created_at,"+
     "coalesce(first_user_message,'')='' AS empty, "+
-    "CASE WHEN originator='pirten_desktop' AND length(first_user_message)=49 "+
+    "CASE WHEN originator IN ('pirten_desktop','pirten_handoff') AND length(first_user_message)=49 "+
     "AND substr(first_user_message,1,13)='codex resume ' THEN substr(first_user_message,14) END AS previous "+
-    "FROM threads WHERE archived=0 AND source='vscode' AND originator IN (?,?,?) "+
-    "ORDER BY updated_at DESC,id DESC").all(...clients));
+    "FROM threads WHERE archived=0 AND source='vscode' AND originator IN (?,?,?,?,?) "+
+    "ORDER BY updated_at DESC,id DESC").all(...clients,...editors));
   // Before pickup there is no first message yet. Use only this companion's
   // recorded pair for an empty child. taskTree also checks both project paths.
   for(const r of rows){
-    if(r.empty && r.originator===client && r.thread_source===client && queued?.has(r.id)){
+    if(r.empty && r.originator===adapter(r) && r.thread_source===r.originator && queued?.has(r.id)){
       r.previous=queued.get(r.id);
       r.waiting=true;
     }
   }
-  return rows.filter(r=>r.cwd && scope.eligible(r,home,new Set([detect.key(r.cwd)])));
+  return rows.filter(r=>r.cwd && (includeEditors?unified:scope).eligible(r,home,new Set([detect.key(r.cwd)])));
 }
 
 // The app creates independent sessions. Only the companion's exact resume
@@ -52,7 +65,7 @@ function taskTree(rows){
   const byId=new Map(rows.map(r=>[r.id,r])),groups=new Map(),edges=new Map();
   for(const row of rows){
     const parent=byId.get(row.previous);
-    if(!parent || row.id===parent.id || detect.key(parent.cwd)!==detect.key(row.cwd))continue;
+    if(!parent || isEditor(row)!==isEditor(parent) || row.id===parent.id || detect.key(parent.cwd)!==detect.key(row.cwd))continue;
     // A parent may have just one automatic continuation. Ambiguity is safer
     // as separate entries than opening the wrong thread from 'latest'.
     edges.set(parent.id,edges.has(parent.id)?null:row);
@@ -116,12 +129,14 @@ function select(rows,title,state,routeId,window='',multiple=false){
   // The last route is app-wide. A second window must not borrow it.
   if(!multiple && routeId!==undefined){
     const row=routeId && rows.find(r=>r.id===routeId);
-    if(!row || (named && row.label && clean(row.label)!==value))return {mode:'请选择会话'};
+    if(!row)return {mode:'请选择会话',matchIssue:routeId?'unlisted':'route'};
+    if(named && row.label && clean(row.label)!==value)return {mode:'请选择会话',matchIssue:'title'};
     return {row,mode:'自动跟随',byId:true};
   }
   const matches=named ? rows.filter(r=>clean(r.label)===value) : [];
   if(matches.length===1)return {row:matches[0],mode:'自动跟随'};
-  return {mode:matches.length>1?'同名会话，请选择':'请选择会话'};
+  return {mode:matches.length>1?'同名会话，请选择':'请选择会话',
+    matchIssue:matches.length>1?'duplicate':(multiple?'windows':'unknown')};
 }
 
 // An app-server may flush token_usage_record after the proxy commits its response.
@@ -210,6 +225,8 @@ async function pickup(options,job,child,confirm){
 
 async function deliver(options,job){
   const {home,roots,storage,since,active,signal}=options;
+  const client=adapter(job),editor=isEditor(job);
+  if(editor && options.editor!==true)throw Error('此会话需要 VS Code 联动。');
   const valid=()=>!signal?.aborted && active() && current(home,roots,job,since) && !detect.resumed(home,job);
   if(!valid())return;
   const save=handoff.claim(storage,job.id);
@@ -220,7 +237,7 @@ async function deliver(options,job){
     save({state,...extra});
     options.report?.(state,child,job.id,extra);
   }
-  record('已识别会话上限，正在新建',{source:job.id,cwd,turn:job.turnId,desktop:true,capAt:job.at});
+  record('已识别会话上限，正在新建',{source:job.id,cwd,turn:job.turnId,desktop:!editor,editor,capAt:job.at});
   try{
     const entries=handoff.history(storage);
     const prior=entries.find(h=>h.child===job.id);
@@ -259,12 +276,12 @@ async function deliver(options,job){
       record('会话或队列已变化，请核对，勿重复发送');
       return {child,delivered:false};
     }
-    record('正在打开桌面会话，等待接收',{opening:true});
+    record(editor?'正在打开 VS Code 会话，等待接收':'正在打开桌面会话，等待接收',{opening:true});
     await pickup(options,job,child,()=>{
       const goalOK=!proposal.row || goals.verified(home,child,proposal);
       receipt={child,delivered:true,goalOK};
       const deliveredAt=Date.now(),elapsed=((deliveredAt-job.at)/1000).toFixed(1);
-      record(goalOK?'桌面已确认送达，用时 '+elapsed+' 秒':'桌面已送达，请核对 Goal',
+      record((editor?'VS Code':'桌面')+(goalOK?'已确认送达，用时 '+elapsed+' 秒':'已送达，请核对 Goal'),
         {...receipt,deliveredAt});
       options.onDelivered?.(receipt);
     });
@@ -282,4 +299,4 @@ async function deliver(options,job){
     throw e;
   }
 }
-module.exports={list,route,select,taskTree,latestRounds,failures,current,reading,deliver,profile,client};
+module.exports={isEditor,monitor,list,route,select,taskTree,latestRounds,failures,current,reading,deliver,profile,client};

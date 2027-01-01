@@ -28,7 +28,8 @@ namespace Pirten {
         var one=new StartupLink(scratch,scratch,Application.ExecutablePath);
         one.Initialize();
         check["startupDefault"]=one.Enabled && Directory.GetFiles(scratch,"*.lnk").Length==1;
-        var two=new StartupLink(scratch,scratch,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"CodexCompanion.exe"));
+        check["productShortcut"]=File.Exists(Path.Combine(scratch,"Pirten 专业版.lnk"));
+        var two=new StartupLink(scratch,scratch,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"PirtenPro.exe"));
         two.Initialize();
         check["startupUpgrade"]=two.Enabled && !one.Enabled && Directory.GetFiles(scratch,"*.lnk").Length==1;
         two.Set(false);
@@ -37,6 +38,25 @@ namespace Pirten {
         one.Set(true);
         check["startupOptIn"]=one.Enabled;
         one.Set(false);
+        // An existing installation keeps its Windows startup entry, including
+        // the user's disabled-app setting, instead of registering a second one.
+        var legacyFile=Path.Combine(scratch,"Codex 桌面伴侣.lnk");
+        var shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",true));
+        try{
+          dynamic legacy=((dynamic)shell).CreateShortcut(legacyFile);
+          try{
+            legacy.TargetPath=Path.Combine(scratch,"CodexCompanion.exe");
+            legacy.Description="Codex 桌面伴侣 · 登录后静默启动";
+            legacy.Arguments="--startup";
+            legacy.Save();
+          }finally{System.Runtime.InteropServices.Marshal.FinalReleaseComObject((object)legacy);}
+        }finally{System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);}
+        var upgraded=new StartupLink(scratch,scratch,Application.ExecutablePath);
+        upgraded.Initialize();
+        check["legacyUpgrade"]=File.Exists(legacyFile) && upgraded.Enabled && Directory.GetFiles(scratch,"*.lnk").Length==1;
+        upgraded.Set(false);
+        new StartupLink(scratch,scratch,Application.ExecutablePath).Initialize();
+        check["legacyOptOut"]=Directory.GetFiles(scratch,"*.lnk").Length==0;
       }finally{
         File.Delete(Path.Combine(scratch,"startup.configured"));
         Directory.Delete(scratch);
@@ -50,7 +70,8 @@ namespace Pirten {
           check["hiddenInBackground"]=!form.Visible;
           form.timer.Stop();
           form.frame=new Rectangle(-16384,-16384,1400,900);
-          form.Send(new {op="view",title=Desktop.Title(target),visible=true,bin=bin});
+          form.Send(new {op="view",title=Desktop.Title(target),visible=true,bin=bin,viewId=form.viewId,
+            windowId=target.ToString(),multiple=Desktop.Multiple(target)});
         }
         var until=DateTime.Now.AddSeconds(10);
         var testing=new System.Windows.Forms.Timer{Interval=350};
@@ -105,9 +126,9 @@ namespace Pirten {
             if(original==target)form.Tick();
             check["hidden"]=!form.Visible && form.hidden;
             popup.Dispose();
-            var root=new Item{id=Guid.NewGuid().ToString(),label="桌面伴侣功能优化",folder="WebBot",rounds=new[]{
-              new Item{id=Guid.NewGuid().ToString(),label="桌面伴侣功能优化 · 第 2 轮",time="12-31 16:20"},
-              new Item{id=Guid.NewGuid().ToString(),label="桌面伴侣功能优化 · 第 3 轮",time="12-31 17:40"}
+            var root=new Item{id=Guid.NewGuid().ToString(),label="改善会话统计",folder="WebBot",rounds=new[]{
+              new Item{id=Guid.NewGuid().ToString(),label="改善会话统计 · 第 2 轮",time="12-31 16:20"},
+              new Item{id=Guid.NewGuid().ToString(),label="改善会话统计 · 第 3 轮",time="12-31 17:40"}
             }};
             var other=new Item{id=Guid.NewGuid().ToString(),label="统计与用量核对",folder="WebBot",rounds=new[]{
               new Item{id=Guid.NewGuid().ToString(),label="统计与用量核对 · 第 2 轮",time="12-31 15:30"}
@@ -120,7 +141,18 @@ namespace Pirten {
               check["flatTree"]=nodes.Count==2 && nodes[0].Nodes.Count==2 && nodes[0].Nodes[0].Nodes.Count==0;
               check["selectedRound"]=view.SelectedId==root.rounds[0].id && view.LatestId==root.rounds[1].id;
               view.Search.Text="统计";
+              check["sharedSearch"]=nodes.Count==2 && view.SelectedId==root.rounds[0].id;
+              view.Search.Text="用量核对";
               check["search"]=nodes.Count==1 && view.LatestId==other.rounds[0].id;
+              view.Search.Text=root.rounds[1].id;
+              check["roundSearch"]=nodes.Count==1 && view.SelectedId==root.rounds[1].id;
+              view.SetCurrent(root.rounds[1].id);
+              view.Search.Text=root.rounds[0].id;
+              check["earlierRoundSearch"]=nodes.Count==1 && view.SelectedId==root.rounds[0].id &&
+                view.LatestId==root.rounds[1].id;
+              view.Search.Text=root.id;
+              check["rootSearch"]=nodes.Count==1 && view.SelectedId==root.id && view.LatestId==root.rounds[1].id;
+              view.SetCurrent(root.rounds[0].id);
               view.Search.Text="找不到";
               check["emptySearch"]=nodes.Count==0 && view.SelectedId==null && view.LatestId==null;
               view.Search.Clear();

@@ -25,6 +25,11 @@ namespace Pirten {
     TaskTree tasks;
     HistoryWindow history;
     string automaticChild;
+    IntPtr editorTarget;
+    IntPtr meterWindow;
+    bool meterEditor;
+    string meterTitle="";
+    int viewId;
     IntPtr automaticWindow, priorFocus;
     int navigation;
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
@@ -50,7 +55,7 @@ namespace Pirten {
       }
     }
     public Strip(bool readOnly=false){
-      Text="Codex 桌面伴侣";
+      Text="Pirten 专业版";
       reduced=Environment.GetEnvironmentVariable("PIRTEN_COMPACT")=="1";
       DoubleBuffered=true;ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.None;
       StartPosition=FormStartPosition.Manual;
@@ -95,6 +100,7 @@ namespace Pirten {
         case "progress":
           status.last=s;UpdateTip();Invalidate();
           return;
+        case "navigate":Launch(s.id);return;
         case "open":
           automaticWindow=target;
           priorFocus=Desktop.GetForegroundWindow();
@@ -114,6 +120,7 @@ namespace Pirten {
         case "history":if(history!=null)history.LoadItems(s.items);return;
         case "tree":if(tasks!=null)tasks.LoadItems(s.items);return;
         case "status":
+          if(s.viewId!=viewId)return;
           status=s;
           tray.Text=Text+" · "+(!String.IsNullOrEmpty(s.problem)||s.scanError?"续接异常":
             !s.globalEnabled?"续接已暂停":s.pausedCount>0?"自动续接（已排除 "+s.pausedCount+" 个项目）":"全部本地项目自动续接");
@@ -125,7 +132,7 @@ namespace Pirten {
     void Open(string child){
       automaticChild=null;
       navigation++;
-      Launch(child);
+      Send(new{op="navigate",id=child});
     }
     internal Func<string,bool> launchLink=link=>{
       Process.Start(new ProcessStartInfo(link){UseShellExecute=true});
@@ -169,6 +176,19 @@ namespace Pirten {
       value+="\n单击打开任务树和设置，拖动调整位置。";
       if(hint!=value){tip.SetToolTip(this,value);hint=value;AccessibleName=value;}
     }
+    // Keep global controls available, but never carry numbers or project
+    // actions from one window to another while a reading is in flight.
+    void SetSurface(IntPtr window,bool editor,string caption){
+      if(meterWindow==window && meterEditor==editor && meterTitle==caption)return;
+      meterWindow=window;meterEditor=editor;meterTitle=caption;
+      viewId++;
+      nextSend=DateTime.MinValue;
+      status=new Status{mode="正在匹配会话",viewId=viewId,globalEnabled=status.globalEnabled,
+        gatewayEnabled=status.gatewayEnabled,gateway=status.gateway,editorFocused=status.editorFocused,
+        editorCount=status.editorCount,pausedCount=status.pausedCount,pending=status.pending,
+        scanError=status.scanError,problem=status.problem,choices=status.choices,last=status.last};
+      UpdateTip();Invalidate();
+    }
     void Tick(){
       if(disposed)return;
       if(interactive && menu!=null && menu.Visible){
@@ -177,13 +197,13 @@ namespace Pirten {
           menu.Close(ToolStripDropDownCloseReason.AppFocusChange);
       }
       if(!host.Alive){
-        timer.Stop();Hide();Notify("统计进程已退出。请重新启动桌面伴侣。");
+        timer.Stop();Hide();Notify("统计进程已退出。请重新启动 Pirten 专业版。");
         tray.Text=Text+" · 已断开";
         return;
       }
       var now=DateTime.UtcNow;
       IntPtr fg=Desktop.GetForegroundWindow();
-      if(now>=nextFind || (fg!=target && fg!=IntPtr.Zero && !interactive && Visible)){
+      if(now>=nextFind || (fg!=target && fg!=editorTarget && fg!=IntPtr.Zero && !interactive && Visible)){
         nextFind=now.AddSeconds(3);
         int pid;Desktop.GetWindowThreadProcessId(fg,out pid);
         string candidate=Desktop.Binary(pid);
@@ -191,18 +211,26 @@ namespace Pirten {
         IntPtr next;
         if(candidate.Length>0){next=fg;found=candidate;}
         else next=Desktop.Find(out found);
-        if(next!=target){target=next;title="";status=new Status{mode="正在匹配会话"};nextProbe=now;nextSend=now;}
+        if(next!=target){target=next;title="";nextProbe=now;nextSend=now;}
         bin=found;
       }
-      bool front=target!=IntPtr.Zero && fg==target && Desktop.IsWindowVisible(target) && !Desktop.IsIconic(target);
+      int activePid;
+      Desktop.GetWindowThreadProcessId(fg,out activePid);
+      // The menu temporarily owns focus. Keep its original project selected.
+      if(!interactive)
+        editorTarget=(status.editorFocused && fg!=IntPtr.Zero && Desktop.Code(activePid))?fg:IntPtr.Zero;
+      bool editor=editorTarget!=IntPtr.Zero;
+      var surface=editor?editorTarget:target;
+      SetSurface(surface,editor,editor?"":title);
+      bool front=surface!=IntPtr.Zero && fg==surface && Desktop.IsWindowVisible(surface) && !Desktop.IsIconic(surface);
       if(!interactive && !dragging){
         if(!front || hidden){if(Visible)Hide();}
         else{
           Desktop.RectangleCoords rc;
-          if(Desktop.GetWindowRect(target,out rc)){
+          if(Desktop.GetWindowRect(surface,out rc)){
             var bounds=Rectangle.Intersect(Rectangle.FromLTRB(rc.left,rc.top,rc.right,rc.bottom),
-              Screen.FromHandle(target).WorkingArea);
-            float d=Math.Max(1,Desktop.GetDpiForWindow(target)/96f);
+              Screen.FromHandle(surface).WorkingArea);
+            float d=Math.Max(1,Desktop.GetDpiForWindow(surface)/96f);
             bounds.Inflate(-Px(d,12),-Px(d,9));
             if(bounds.Width<Px(d,200)||bounds.Height<Px(d,130)){Hide();}
             else if(frame!=bounds || scale!=d || !Visible){
@@ -212,14 +240,14 @@ namespace Pirten {
           }
         }
       }
-      if(front && now>=nextProbe && !probing){
+      if(front && !editor && now>=nextProbe && !probing){
         nextProbe=now.AddMilliseconds(950);
         Probe(target);
       }
       if(now>=nextSend){
         nextSend=now.AddMilliseconds(front?1050:2300);
-        Send(new{op="view",bin=bin,title=title,visible=front && !hidden,
-          windowId=target.ToString(),multiple=Desktop.Multiple(target)});
+        Send(new{op="view",bin=bin,title=meterTitle,editor=editor,visible=front && !hidden,viewId=viewId,
+          windowId=surface.ToString(),desktopWindowId=target.ToString(),multiple=Desktop.Multiple(target)});
       }
     }
     async void Probe(IntPtr hwnd){

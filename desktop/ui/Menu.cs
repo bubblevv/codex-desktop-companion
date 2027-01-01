@@ -18,7 +18,7 @@ namespace Pirten {
           catch{Notify("开机启动设置失败，请检查启动目录权限后重试。");}
         });
         item.Checked=on;
-        item.ToolTipText="登录 Windows 后在托盘运行，打开 ChatGPT 时显示侧栏。";
+        item.ToolTipText="登录 Windows 后在托盘运行，跟随 ChatGPT 和已联动的 VS Code。";
       }catch{Entry(list,"开机静默启动（不可用）",null).ToolTipText="请检查启动目录权限后重试。";}
     }
     static string Cut(string text,int length){
@@ -57,7 +57,7 @@ namespace Pirten {
       // WS_EX_NOACTIVATE keeps the meter passive. A menu opened by an explicit
       // click needs a foreground owner for normal outside-click and Esc handling.
       previousWindow=Desktop.GetForegroundWindow();
-      if(previousWindow==Handle)previousWindow=target;
+      if(previousWindow==Handle)previousWindow=editorTarget!=IntPtr.Zero?editorTarget:target;
       Desktop.SetForegroundWindow(Handle);
       interactive=true;tip.Active=false;
       if(Visible && Bounds.Contains(where)){
@@ -83,7 +83,7 @@ namespace Pirten {
         Entry(list,"主会话估算    用户 "+Num(snapshot.users)+" 轮 / 助手 "+Num(snapshot.assistant)+" 轮",null);
         Entry(list,LimitHint(),null);
         Entry(list,Speed(snapshot)+" tok/s     命中 "+Percent(snapshot)+"     本次 "+Money(snapshot.total)+"     今日 "+Money(snapshot.today),null);
-      }else Entry(list,snapshot.mode??"等待桌面端",null);
+      }else Entry(list,snapshot.mode??"等待本地会话",null);
       list.Add(new ToolStripSeparator());
       var choose=Entry(list,"选择会话",null);choose.Enabled=true;
       var sub=choose.DropDownItems;
@@ -104,15 +104,16 @@ namespace Pirten {
         latest.ToolTipText=latest.Enabled?"打开当前任务的最新续接会话":"当前已是最新一轮";
       }
       list.Add(new ToolStripSeparator());
+      Entry(list,snapshot.editorCount>0?"VS Code 已联动  ·  "+snapshot.editorCount+" 个窗口":"VS Code 未联动",null);
       var master=Entry(list,"自动续接总开关",()=>Send(new{op="global",enabled=!snapshot.globalEnabled}));
       master.Checked=snapshot.globalEnabled;
-      master.ToolTipText="触顶后自动打开并发送，桌面端收到后返回原会话。关闭后暂停新的续接。";
+      master.ToolTipText="统一管理桌面端和 VS Code。恢复指令在来源应用接收，关闭后暂停两端新的续接。";
       var gateway=Entry(list,"模型请求脱敏",()=>Send(new{op="gateway",enabled=!snapshot.gatewayEnabled}));
       gateway.Checked=snapshot.gatewayEnabled;
       gateway.ShortcutKeyDisplayString=!snapshot.gatewayEnabled?"已关闭":
         snapshot.gateway!=null && snapshot.gateway.applied?"已接入":"未接入";
       gateway.ToolTipText="默认开启，适用于共用当前 Codex → CC Switch 路由的所有供应商。"+
-        "\n接入状态以本机路由配置为准。切换后如未生效，请重启 ChatGPT 桌面端。";
+        "\n接入状态以本机路由配置为准。切换后如未生效，请重启使用该路由的客户端。";
       if(snapshot.id!=null){
         var project=Entry(list,"本项目自动续接",()=>Send(new{op="project",id=snapshot.id,cwd=snapshot.cwd,enabled=!snapshot.enabled}));
         project.Checked=snapshot.enabled;
@@ -140,8 +141,8 @@ namespace Pirten {
       Entry(list,"重置位置",()=>DockSide(false));
       StartupEntry(list);
       Entry(list,hidden?"显示统计条":"隐藏到托盘",()=>{hidden=!hidden;nextSend=DateTime.MinValue;});
-      Entry(list,"退出桌面伴侣",()=>{
-        if(status.pending>0 && MessageBox.Show("仍有续接正在处理。退出会停止核对送达，桌面端已接收的任务会继续。确定退出？",Text,
+      Entry(list,"退出 Pirten 专业版",()=>{
+        if(status.pending>0 && MessageBox.Show("仍有续接正在处理。退出会停止核对送达，已接收的任务会继续。确定退出？",Text,
           MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         Application.ExitThread();
       });

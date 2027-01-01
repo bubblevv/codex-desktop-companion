@@ -216,4 +216,7 @@ test('packaged companion can render, read the current desktop and exit without r
     const data=JSON.parse(fs.readFileSync(file+'.json','utf8').replace(/^\uFEFF/,''));
     assert.equal(data.transport,true);
     assert.equal(data.fits,true);
+    assert.ok(data.attempts>=1 && data.attempts<=3);
+    if(data.matched)assert.equal(data.matchIssue,null);
+    else assert.ok(data.matchIssue && !data.hasUsage && !data.hasRounds);
   });

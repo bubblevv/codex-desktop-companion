@@ -26,8 +26,9 @@ namespace Pirten {
     public double? speed;
     public bool enabled, byId, scanError,globalEnabled,gatewayEnabled,local;
     public GatewayStatus gateway;
-    public int pausedCount,pending;
-    public string latest,problem;
+    public int pausedCount,pending,editorCount,viewId;
+    public bool editorFocused;
+    public string latest,problem,matchIssue;
     public string @event;
     public Item[] choices, items;
     public Item last;
@@ -64,6 +65,10 @@ namespace Pirten {
           return File.Exists(bin) ? bin : "";
         }
       }catch{return "";}
+    }
+    public static bool Code(int pid){
+      try{using(var p=Process.GetProcessById(pid))return String.Equals(p.ProcessName,"Code",StringComparison.OrdinalIgnoreCase);}
+      catch{return false;}
     }
     public static IntPtr Find(out string bin){
       bin="";
@@ -174,7 +179,7 @@ namespace Pirten {
         bool unique;
         using(var mutex=new Mutex(true,@"Local\Pirten.Desktop.Companion.1",out unique)){
           if(!unique){
-            if(!startup)MessageBox.Show("桌面伴侣已在运行。请在系统托盘点击绿色图标。","Codex 桌面伴侣");
+            if(!startup)MessageBox.Show("Pirten 专业版或旧版桌面伴侣已在运行。请在系统托盘点击绿色图标。","Pirten 专业版");
             return 0;
           }
           using(var form=new Strip()){
@@ -185,9 +190,9 @@ namespace Pirten {
         }
         return 0;
       }catch{
-        const string failure="无法启动桌面伴侣。请确认压缩包已完整解压、Node.js 24 或更高版本可用，再重新运行。";
+        const string failure="无法启动 Pirten 专业版。请确认压缩包已完整解压、Node.js 24 或更高版本可用，再重新运行。";
         if(args.Length>0){Console.Error.WriteLine(failure);return 1;}
-        MessageBox.Show(failure,"Codex 桌面伴侣",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        MessageBox.Show(failure,"Pirten 专业版",MessageBoxButtons.OK,MessageBoxIcon.Error);
         return 1;
       }
     }
@@ -202,14 +207,29 @@ namespace Pirten {
         }
       }
       Status result=null;
+      int attempts=0;
+      string firstIssue=null;
+      bool multiple=false;
       using(var ready=new ManualResetEventSlim(false))
-      using(var service=new Host(s=>{result=s;ready.Set();},true)){
-        service.Send(new {op="view",title=title,visible=true,bin=bin,windowId=hwnd.ToString(),multiple=Desktop.Multiple(hwnd)});
-        ready.Wait(10000);
+      using(var service=new Host(s=>{if(s.@event=="status"){result=s;ready.Set();}},true)){
+        // Read a new title and route together after navigation. Never accept
+        // the previous match or fall back to the invoking thread.
+        var elapsed=Stopwatch.StartNew();
+        for(int i=0;i<3;i++){
+          if(i>0){Thread.Sleep(450);title=Desktop.Title(hwnd);}
+          multiple=Desktop.Multiple(hwnd);
+          ready.Reset();
+          attempts++;
+          service.Send(new {op="view",title=title,visible=true,bin=bin,windowId=hwnd.ToString(),multiple=multiple});
+          if(!ready.Wait(Math.Max(0,10000-(int)elapsed.ElapsedMilliseconds))){result=null;break;}
+          if(result.id!=null || hwnd==IntPtr.Zero)break;
+          if(i==0)firstIssue=result.matchIssue;
+        }
       }
       bool fits=Strip.Preview(output);
       File.WriteAllText(output+".json",new JavaScriptSerializer().Serialize(new{
         detected=hwnd!=IntPtr.Zero, titled=title.Length>0,transport=result!=null, fits=fits,
+        attempts=attempts, multiple=multiple,firstIssue=firstIssue,matchIssue=result==null?"transport":result.matchIssue,
         matched=result!=null && result.id!=null, byId=result!=null && result.byId,
         current=result!=null && result.id!=null &&
           result.id==Environment.GetEnvironmentVariable("CODEX_THREAD_ID"),

@@ -1,0 +1,25 @@
+{
+  "name": "codex-pirten-full",
+  "publisher": "paul-local",
+  "icon": "icon.png",
+  "repository": {"type":"git","url":"https://github.com/bubblevv/pirten-pro.git"},
+  "version": "2.0.0",
+  "displayName": "Pirten 专业版 · VS Code 联动",
+  "description": "连接本机 Pirten 专业版，在已打开的可信工作区接收 Codex 续接会话。",
+  "engines": {"vscode": "^1.110.0"},
+  "activationEvents": ["onStartupFinished"],
+  "extensionKind": ["ui"],
+  "capabilities": {"untrustedWorkspaces": {"supported": false}, "virtualWorkspaces": {"supported": false}},
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {"command":"pirtenFullAccess.status","title":"Pirten 专业版：查看 VS Code 联动状态"},
+      {"command":"pirtenFullAccess.toggle","title":"Pirten 专业版：暂停或启用 VS Code 联动"},
+      {"command":"pirtenFullAccess.openLast","title":"Pirten 专业版：打开本项目最近续接"}
+    ],
+    "configuration": {
+      "title":"Pirten 专业版",
+      "properties":{"pirtenFullAccess.enabled":{"type":"boolean","default":false,"scope":"application","description":"允许 Pirten 专业版管理已打开的可信本机项目并在 VS Code 接收续接。沿用旧版开关。"}}
+    }
+  }
+}

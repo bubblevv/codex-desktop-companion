@@ -1,6 +1,8 @@
 {
-  "name": "codex-desktop-companion",
-  "version": "1.2.13",
+  "name": "pirten-pro",
+  "description": "Pirten 专业版，统一管理 ChatGPT 桌面端和 VS Code 的 Codex 会话。",
+  "repository": "github:bubblevv/pirten-pro",
+  "version": "2.0.0",
   "private": true,
   "license": "UNLICENSED",
   "engines": {

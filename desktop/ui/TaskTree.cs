@@ -25,7 +25,7 @@ namespace Pirten {
     public TaskTree(Item[] items,string selected){
       SuspendLayout();
       tasks=items??new Item[0];current=selected;
-      Text="任务树 · Codex 桌面伴侣";
+      Text="任务树 · Pirten 专业版";
       AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
       Font=new Font("Microsoft YaHei UI",9.5f);
       StartPosition=FormStartPosition.CenterScreen;
@@ -97,7 +97,7 @@ namespace Pirten {
           var root=new TreeNode("["+task.folder+"]  "+Short(task.label)+summary){
             Tag=task,ToolTipText=task.label+"    "+task.id};
           Tree.Nodes.Add(root);
-          if(task.id==current)selection=root;
+          if(rootMatch && (task.id==current || (term.Length>0 && selection==null)))selection=root;
           for(int i=0;i<rounds.Length;i++){
             var r=rounds[i];
             var node=new TreeNode("续 "+(i+1)+"       "+r.time+"       "+r.id.Substring(28)+
@@ -105,7 +105,8 @@ namespace Pirten {
               Tag=r,ToolTipText=r.label+"    "+r.id};
             if(i==rounds.Length-1)node.ForeColor=Color.FromArgb(0,111,85);
             root.Nodes.Add(node);
-            if(r.id==current || (!rootMatch && Matches(r,term)))selection=node;
+            // Keep the current round only if it also matches the search.
+            if((r.id==current || (term.Length>0 && selection==null)) && Matches(r,term))selection=node;
           }
           if(term.Length>0 || (selection!=null && (selection.Parent??selection)==root))root.Expand();
         }

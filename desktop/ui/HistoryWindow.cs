@@ -10,7 +10,7 @@ namespace Pirten {
     readonly Label summary=new Label{AutoSize=true,Location=new Point(16,312),Text="正在读取记录…"};
     public HistoryWindow(Action<string> navigate){
       SuspendLayout();
-      Text="桌面续接记录";
+      Text="续接记录 · Pirten 专业版";
       AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
       Font=new Font("Microsoft YaHei UI",9);
       MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedDialog;
@@ -43,7 +43,7 @@ namespace Pirten {
           string source=item.source??"";
           grid.Items.Add(new ListViewItem(new[]{item.time,item.folder,source.Substring(Math.Max(0,source.Length-8)),item.state}){Tag=item});
         }
-        summary.Text=grid.Items.Count==0?"尚无桌面端续接记录。":"最近 12 条记录。打开已有会话不会重发恢复命令。";
+        summary.Text=grid.Items.Count==0?"尚无续接记录。":"最近 12 条记录。打开已有会话不会重发恢复命令。";
       }finally{grid.EndUpdate();}
     }
   }

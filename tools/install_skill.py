@@ -91,10 +91,29 @@ def default_home():
     return Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').resolve()
 
 
+def require_stopped():
+    """Check the same per-session mutex as the tray application. Never stop it."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenMutexW.restype = wintypes.HANDLE
+    kernel.OpenMutexW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+    handle = kernel.OpenMutexW(0x00100000, False, r'Local\Pirten.Desktop.Companion.1')
+    if handle:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise ValueError('桌面伴侣正在运行。请等续接和代理请求结束，从托盘退出伴侣后再安装。')
+    if ctypes.get_last_error() != 2:  # ERROR_FILE_NOT_FOUND
+        raise ValueError('无法确认桌面伴侣是否已退出，请检查后重试。')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--require-stopped', action='store_true')
     try:
-        install(default_home(), parser.parse_args().dry_run)
+        args = parser.parse_args()
+        if args.require_stopped:
+            require_stopped()
+        install(default_home(), args.dry_run)
     except (OSError, ValueError) as exc:
         sys.exit(str(exc))
