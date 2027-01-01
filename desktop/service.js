@@ -54,7 +54,10 @@ function report(message,child,source){
 }
 function open(child){
   if(!detect.idOK(child))throw Error('会话编号无效');
-  send({event:'open',child});
+  // The desktop app must briefly open the child so it consumes the queued
+  // recovery input. The native UI returns to the session the user was viewing
+  // after delivery is confirmed.
+  send({event:'open',child,background:true});
 }
 let gatewayNotice=false,gatewayErrorAt=0;
 const requestGateway=readOnly||process.env.PIRTEN_GATEWAY_DISABLE==='1'?null:new RequestGateway({
@@ -144,7 +147,10 @@ async function handle(job){
     if(!fs.statSync(job.cwd).isDirectory())throw Error('找不到本地项目目录。');
     const result=await desk.deliver({home,storage,roots:new Set([key]),since:start,bin,signal,
       active:()=>!stop&&!signal.aborted&&!!bin&&roots.has(key),report,open},job);
-    if(result?.delivered)warn(result.goalOK?'已确认恢复命令送达。':'恢复命令已送达，请检查 Goal。');
+    if(result?.delivered){
+      warn(result.goalOK?'已确认恢复命令送达。':'恢复命令已送达，请检查 Goal。');
+      if(detect.idOK(result.child))send({event:'restore',child:result.child});
+    }
     else if(result || last?.source===job.id)warn(last?.message||'请检查续接记录。');
   }catch(e){
     if(!signal.aborted)warn('续接已停止。'+text(e.message)+' 请核对记录，避免重复发送。');

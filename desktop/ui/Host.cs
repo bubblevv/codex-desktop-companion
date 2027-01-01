@@ -28,6 +28,7 @@ namespace Pirten {
     public int pausedCount,pending;
     public string latest,problem;
     public string @event;
+    public bool background;
     public Item[] choices, items;
     public Item last;
   }
