@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -25,7 +24,9 @@ namespace Pirten {
     ContextMenuStrip menu;
     TaskTree tasks;
     HistoryWindow history;
-    readonly Dictionary<string,SteerWindow> editors=new Dictionary<string,SteerWindow>();
+    string automaticChild;
+    IntPtr automaticWindow, priorFocus;
+    int navigation;
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override void WndProc(ref Message m){
@@ -91,32 +92,61 @@ namespace Pirten {
       if(disposed)return;
       switch(s.@event){
         case "notice":Notify(s.message);return;
-        case "progress":status.last=s;return;
+        case "progress":
+          status.last=s;UpdateTip();Invalidate();
+          return;
+        case "open":
+          automaticWindow=target;
+          priorFocus=Desktop.GetForegroundWindow();
+          automaticChild=s.child;
+          if(!Launch(s.child))automaticChild=null;
+          else RestoreFocus(++navigation,automaticWindow,priorFocus);
+          return;
+        case "restore":
+          if(s.child==null || s.child!=automaticChild)return;
+          automaticChild=null;
+          var foreground=Desktop.GetForegroundWindow();
+          if(target!=automaticWindow || target==IntPtr.Zero || Desktop.Multiple(target) ||
+             (foreground!=target && foreground!=priorFocus))return;
+          if(Launch(s.id))RestoreFocus(++navigation,automaticWindow,priorFocus);
+          return;
         // Replies may arrive after dismissal. Only a user click opens a window.
         case "history":if(history!=null)history.LoadItems(s.items);return;
         case "tree":if(tasks!=null)tasks.LoadItems(s.items);return;
-        case "steered":
-          SteerWindow editor;
-          if(editors.TryGetValue(EditorKey(s),out editor))editor.Receipt(s);
-          return;
         case "status":
           status=s;
-          if(s.running!=null){
-            if(tasks!=null)tasks.SetRunning(s.running);
-            foreach(var view in editors.Values)view.UpdateTasks(s.running);
-          }
           tray.Text=Text+" · "+(!String.IsNullOrEmpty(s.problem)||s.scanError?"续接异常":
             !s.globalEnabled?"续接已暂停":s.pausedCount>0?"自动续接（已排除 "+s.pausedCount+" 个项目）":"全部本地项目自动续接");
           UpdateTip();LayoutMeter();Invalidate();
           break;
       }
     }
-    // Navigation is only initiated by an explicit menu or task tree action.
+    // Manual navigation takes precedence over an outstanding automatic return.
     void Open(string child){
-      var task=Array.Find(status.running??new Item[0],t=>t.id==child);
-      if(task!=null){ShowEditor(task);return;}
-      try{Process.Start(new ProcessStartInfo(Desktop.Link(child)){UseShellExecute=true});}
-      catch{Notify("无法打开会话链接。请在 ChatGPT 中核对已排队的对话，勿重复发送。");}
+      automaticChild=null;
+      navigation++;
+      Launch(child);
+    }
+    internal Func<string,bool> launchLink=link=>{
+      Process.Start(new ProcessStartInfo(link){UseShellExecute=true});
+      return true;
+    };
+    bool Launch(string child){
+      try{return launchLink(Desktop.Link(child));}
+      catch{Notify("无法打开会话链接。请在 ChatGPT 中核对已排队的对话，勿重复发送。");return false;}
+    }
+    async void RestoreFocus(int ticket,IntPtr window,IntPtr previous){
+      if(previous==IntPtr.Zero || window==IntPtr.Zero || previous==window)return;
+      for(int i=0;i<12;i++){
+        await Task.Delay(75);
+        if(disposed || navigation!=ticket || window!=target)return;
+        var foreground=Desktop.GetForegroundWindow();
+        if(foreground==window){
+          if(Desktop.IsWindowVisible(previous) && !Desktop.IsIconic(previous))Desktop.SetForegroundWindow(previous);
+          return;
+        }
+        if(foreground!=previous)return;
+      }
     }
     static string MatchMode(Status s){
       return s.byId?"按会话 ID 跟随":s.mode=="自动跟随"?"按唯一标题跟随":s.mode;
@@ -135,6 +165,7 @@ namespace Pirten {
       value+="\n"+(!String.IsNullOrEmpty(status.problem)?status.problem:
         !status.globalEnabled?"全部项目已暂停":status.id==null?"自动续接总开关已开启":
         status.enabled?"本项目自动续接已开启":"本项目自动续接已暂停");
+      if(status.last!=null)value+="\n最近续接  "+status.last.message;
       value+="\n单击打开任务树和设置，拖动调整位置。";
       if(hint!=value){tip.SetToolTip(this,value);hint=value;AccessibleName=value;}
     }
@@ -146,7 +177,6 @@ namespace Pirten {
           menu.Close(ToolStripDropDownCloseReason.AppFocusChange);
       }
       if(!host.Alive){
-        foreach(var view in editors.Values)view.Disconnect();
         timer.Stop();Hide();Notify("统计进程已退出。请重新启动桌面伴侣。");
         tray.Text=Text+" · 已断开";
         return;
@@ -228,8 +258,6 @@ namespace Pirten {
         disposed=true;timer.Stop();timer.Dispose();
         if(tasks!=null)tasks.Dispose();
         if(history!=null)history.Dispose();
-        foreach(var view in new List<SteerWindow>(editors.Values))view.Dispose();
-        editors.Clear();
         if(tray!=null){tray.Visible=false;tray.Dispose();}
         if(menu!=null)menu.Dispose();
         tip.Dispose();

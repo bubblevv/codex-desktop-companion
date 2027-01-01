@@ -115,18 +115,11 @@ test('native menu masks the project name and controls redaction even with automa
       {op:'gateway',enabled:false});
   });
 
-test('native steering window matches acknowledgements, protects drafts and never retargets a new turn',
+test('the tray opens one validated thread and manual navigation wins over a stale return',
   {skip:process.platform!=='win32'},t=>{
-    const {folder,executable}=compileForm(t,'Steer');
-    fs.writeFileSync(path.join(folder,'desktop','service.js'),`
-      let sent=0;
-      require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
-        const {op,id,turn,request,text}=JSON.parse(line);
-        if(op!=='steer')return;
-        const ok=text===['第一条\\r\\n保留草稿','第二条'][sent++];
-        console.log(JSON.stringify({event:'steered',id,turn,request,ok,message:'未发送，请修改'}));
-      });`);
+    const {folder,executable}=compileForm(t,'Navigation');
+    fs.writeFileSync(path.join(folder,'desktop','service.js'),'process.stdin.resume();');
     const result=spawnSync(executable,[],{windowsHide:true,encoding:'utf8',timeout:15000,
       env:{...process.env,PATH:path.dirname(process.execPath)+path.delimiter+process.env.PATH}});
-    assert.equal(result.status,0,result.stderr||'native steering check failed at step '+result.status);
+    assert.equal(result.status,0,result.stderr||'native navigation check failed at step '+result.status);
   });

@@ -116,8 +116,7 @@ test('default monitoring covers other projects, survives restarts and respects i
     assert.equal(first.calls,null);
     assert.equal(first.enabled,true);
     assert.equal(first.globalEnabled,true);
-    assert.equal(first.queueOnly,false);
-    assert.equal((await send({op:'queueOnly',enabled:true})).queueOnly,true);
+    assert.ok(!Object.hasOwn(first,'queueOnly'));
     assert.equal(first.gatewayEnabled,true);
     assert.equal((await send({op:'gateway',enabled:false})).gatewayEnabled,false);
     assert.equal((await send(view())).gatewayEnabled,false);
@@ -131,8 +130,7 @@ test('default monitoring covers other projects, survives restarts and respects i
   });
   await run(async send=>{
     assert.equal((await send(view('新项目',false))).globalEnabled,false);
-    assert.equal((await send(view())).queueOnly,true);
-    assert.equal((await send({op:'queueOnly',enabled:false})).queueOnly,false);
+    assert.ok(!Object.hasOwn(await send(view()),'queueOnly'));
     assert.equal((await send(view())).gatewayEnabled,true);
     assert.equal((await send(view('新项目'))).enabled,false);
     assert.equal((await send({op:'global',enabled:true})).enabled,true);
@@ -155,20 +153,21 @@ test('default monitoring covers other projects, survives restarts and respects i
   await run(async send=>{
     const idle=await send(view());
     assert.equal(idle.pending,0);
-    assert.deepEqual(idle.running,[]);
+    assert.ok(!Object.hasOwn(idle,'running'));
     const stale=await send({op:'interrupt',id:randomUUID(),turn:randomUUID()});
     assert.equal(stale.event,'notice');
-    assert.match(stale.message,/轮次已变化/);
+    assert.match(stale.message,/桌面端/);
     await send({op:'project',...a,enabled:false});
     const background=add('从未打开');
     cap(a,new Date());
     cap(background,new Date());
-    await new Promise(resolve=>setTimeout(resolve,2100));
+    // A final cap should be seen on the next scan without the old 2.5s hold.
+    await new Promise(resolve=>setTimeout(resolve,440));
     assert.equal((await send(view())).pending,1);
     assert.equal((await send(view('从未打开'))).enabled,true);
     await send({op:'project',...background,enabled:false});
     await send({op:'project',...background,enabled:true});
-    await new Promise(resolve=>setTimeout(resolve,2600));
+    await new Promise(resolve=>setTimeout(resolve,550));
     assert.equal((await send(view())).pending,0);
     assert.equal((await send({op:'tree'})).items.length,3);
   });

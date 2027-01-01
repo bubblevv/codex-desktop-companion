@@ -169,22 +169,43 @@ function profile(job){
   return {permissions:unrestricted?':danger-full-access':':read-only',approvalPolicy};
 }
 
-// The stdio app-server owns the turn. Closing it at first_user_message would
-// interrupt the response. A Goal can also start another turn after a short idle.
-async function waitForIdle(call,child,signal){
-  let idleSince;
-  for(;;){
-    const {thread}=await call('thread/read',{threadId:child,includeTurns:false});
-    if(thread?.id!==child)throw Error('无法核对后台会话');
-    const state=thread.status?.type;
-    if(state==='active')idleSince=undefined;
-    else if(state==='idle'){
-      idleSince??=Date.now();
-      if(Date.now()-idleSince>=2000)return 'idle';
-    }else if(state==='systemError')return state;
-    else throw Error('无法确认后台会话仍在运行');
-    await wait(1000,undefined,{signal});
+// Keep the two navigations together. Only the desktop consumes the input.
+// The last route is app-wide, so never infer a return page from a title or pin.
+async function pickup(options,job,child,confirm){
+  const {home,signal,open,restore,readRoute=()=>route(home)}=options;
+  const previous=readRoute();
+  let canReturn=detect.idOK(previous) && previous!==child && !!restore;
+  let sawChild=false;
+  function observe(){
+    if(!canReturn)return;
+    const page=readRoute();
+    if(page===child)sawChild=true;
+    else if(sawChild || page!==previous)canReturn=false;
   }
+  if(!detect.started(home,job,child)){
+    await open(child);
+  }else canReturn=false;
+  const until=Date.now()+45000;
+  for(;;){
+    observe();
+    if(detect.started(home,job,child))break;
+    if(Date.now()>=until)return false;
+    await wait(180,undefined,{signal});
+  }
+  confirm();
+  // Route persistence can trail the first message. Don't pull the user back
+  // from a new page, or hold up another handoff waiting for the answer.
+  if(canReturn){
+    for(let i=0;i<16 && canReturn && !sawChild;i++){
+      await wait(100,undefined,{signal});
+      observe();
+    }
+    if(canReturn && sawChild && readRoute()===child && !signal?.aborted){
+      await restore(child,previous);
+      for(let i=0;i<15 && readRoute()===child;i++)await wait(100,undefined,{signal});
+    }
+  }
+  return true;
 }
 
 async function deliver(options,job){
@@ -197,9 +218,9 @@ async function deliver(options,job){
   let child,receipt;
   function record(state,extra={}){
     save({state,...extra});
-    options.report?.(state,child,job.id);
+    options.report?.(state,child,job.id,extra);
   }
-  record('已识别会话上限',{source:job.id,cwd,turn:job.turnId,desktop:true});
+  record('已识别会话上限，正在新建',{source:job.id,cwd,turn:job.turnId,desktop:true,capAt:job.at});
   try{
     const entries=handoff.history(storage);
     const prior=entries.find(h=>h.child===job.id);
@@ -221,85 +242,43 @@ async function deliver(options,job){
     record('已创建独立续接会话',{child,round:series.round+1});
     const safe=()=>stillValid() && goals.related(home,job,child,false,client);
     if(!safe())return record('会话状态发生变化，未发送');
-    if(proposal.row){
-      await codex.session(opts,call=>goals.bind(call,child,proposal,false,safe));
-      record('已绑定并读回剩余 Goal',{goalState:'active'});
-    }
     const ready=()=>safe() && (proposal.row?goals.verified(home,child,proposal):!goals.read(home,child));
-    if(!ready())return record('目标或会话已变化，未发送');
-    const messageId=await codex.enqueue(opts,job.id,child);
-    record('恢复消息已排队');
-    if(!ready())return record('状态已变化，检查原队列，勿重复发送');
-    if(options.queueOnly){
-      // Do not resume here. The desktop must become the first owner when
-      // the user opens this thread and consumes the original queued input.
-      if(!await codex.stillQueued(opts,job.id,child,messageId) || !ready())
-        return record('队列或会话已变化，请手动核对，勿重复发送');
-      record('已排队，打开新会话后运行',{queueOnly:true});
-      return {child,queueOnly:true};
-    }
-    // Check the exact queue on the same connection that will consume it.
-    // Never open a desktop link, even if resume fails or the receipt is late.
-    let turnId,interrupted=false,stopping=false;
-    function onTurn(id,turn,started){
-      if(id!==child || !detect.idOK(turn) || (!started && turn!==turnId))return;
-      turnId=started?turn:undefined;
-      options.onTurn?.(turnId);
-    }
-    function onAssistant(id,turn,message){
-      if(id===child && turnId && turn===turnId)options.onAssistant?.(message);
-    }
-    await codex.session({...opts,onInteraction:options.onInteraction,onTurn,onAssistant},async call=>{
-      if(!await codex.queueMatches(call,job.id,child,messageId) || !ready())
-        return record('状态已变化，检查原队列，勿重复发送');
-      // Only this connection owns the active turn. Steering on a second
-      // app-server would fail or start work in the wrong conversation.
-      function checkTurn(expected){
-        if(!turnId || turnId!==expected || stopping || interrupted || signal?.aborted)
-          throw Error('当前轮次已变化，请刷新菜单');
+    // The creating connection has exited. Bind, enqueue and verify on a
+    // single short-lived connection without ever loading the new turn.
+    const verified=await codex.session(opts,async call=>{
+      if(proposal.row){
+        await goals.bind(call,child,proposal,false,safe);
+        record('已绑定并读回剩余 Goal',{goalState:'active'});
       }
-      options.onStart?.(child,async expected=>{
-        checkTurn(expected);
-        stopping=true;
-        try{
-          await call('turn/interrupt',{threadId:child,turnId:expected});
-          interrupted=true;
-        }finally{stopping=false;}
-      },async (expected,request,text)=>{
-        checkTurn(expected);
-        const result=await call('turn/steer',{threadId:child,expectedTurnId:expected,
-          clientUserMessageId:request,input:[{type:'text',text}]});
-        if(result?.turnId!==expected)throw Error('没有确认追加指令');
-      });
-      const {thread}=await call('thread/resume',{threadId:child,excludeTurns:true});
-      if(thread?.id!==child)throw Error('无法确认后台续接会话');
-      record('已请求后台续接');
-      for(let i=0;i<=45;i++){
-        if(detect.started(home,job,child)){
-          const goalOK=!proposal.row || goals.verified(home,child,proposal);
-          receipt={child,delivered:true,goalOK};
-          record(goalOK?'后台已确认送达'+(proposal.row?'，Goal 已核实':''):'后台已送达，请核对 Goal',
-            {...receipt,deliveredAt:Date.now()});
-          options.onDelivered?.(receipt);
-          const status=await waitForIdle(call,child,signal);
-          if(interrupted)record('已按要求停止后台续接',{interrupted:true});
-          else if(status==='systemError'){
-            receipt.failed=true;
-            record('恢复命令已送达，后台任务报错，请手动查看',{failed:true});
-          }
-          return;
-        }
-        if(i<45)await wait(1000,undefined,{signal});
-      }
-      record('未确认后台送达，请手动打开新会话核对队列');
+      if(!ready())return false;
+      const messageId=await codex.addToQueue(call,job.id,child);
+      record('恢复指令已排队，正在核对',{queued:true});
+      return codex.queueMatches(call,job.id,child,messageId);
     });
+    if(!verified || !ready()){
+      record('会话或队列已变化，请核对，勿重复发送');
+      return {child,delivered:false};
+    }
+    record('正在打开桌面会话，等待接收',{opening:true});
+    await pickup(options,job,child,()=>{
+      const goalOK=!proposal.row || goals.verified(home,child,proposal);
+      receipt={child,delivered:true,goalOK};
+      const deliveredAt=Date.now(),elapsed=((deliveredAt-job.at)/1000).toFixed(1);
+      record(goalOK?'桌面已确认送达，用时 '+elapsed+' 秒':'桌面已送达，请核对 Goal',
+        {...receipt,deliveredAt});
+      options.onDelivered?.(receipt);
+    });
+    if(!receipt)record('未确认送达，请打开新会话核对，勿重复发送');
     if(receipt){
       try{await codex.syncTitle(opts,job.id,child,names.label(series,1));}catch{/* Delivery is final. */}
     }
     return receipt || {child,delivered:false};
   }catch(e){
-    record(receipt?'已送达，后台运行中断，请手动核对会话':
-      signal?.aborted?'已暂停，请核对已有队列':'续接未完成，请核对记录',{code:e.code||'handoff'});
+    if(receipt){
+      record('桌面已收到指令，未确认返回原页');
+      return receipt;
+    }
+    record(signal?.aborted?'已暂停，请核对已有队列':'续接未完成，请核对记录',{code:e.code||'handoff'});
     throw e;
   }
 }

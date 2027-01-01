@@ -39,21 +39,8 @@ async function session(options, action) {
     let m;
     try { m = JSON.parse(line); } catch { return; }
     if (m.method && m.id != null) {
-      // Background delivery must never approve tools, provide answers or log in.
+      // A setup connection cannot respond on the user’s behalf.
       write({id:m.id, error:{code:-32601,message:'Not supported by the handoff client'}});
-      options.onInteraction?.();
-      return;
-    }
-    if (m.method==='turn/started' || m.method==='turn/completed') {
-      options.onTurn?.(m.params?.threadId,m.params?.turn?.id,m.method==='turn/started');
-      return;
-    }
-    if (m.method==='item/completed') {
-      const {threadId,turnId,item}=m.params||{};
-      // Only final, user-visible assistant items. Never preview tool output,
-      // reasoning, partial deltas or the user's own steering messages.
-      if(item?.type==='agentMessage' && typeof item.text==='string')
-        options.onAssistant?.(threadId,turnId,item.text);
       return;
     }
     const handler = pending.get(m.id);
@@ -118,18 +105,20 @@ async function create(options, job, series = names.series(options.home,job)) {
 // Queue only after the creating app-server releases the thread. The next
 // owner consumes this single input on resume, without a second turn/start.
 async function enqueue(options, source, child) {
+  return session(options, call => addToQueue(call,source,child));
+}
+
+async function addToQueue(call, source, child) {
   if (!idOK(child) || child === source) throw Error('新会话编号无效');
   const text = command(source);
-  return session(options, async call => {
-    const before = await call('thread/queue/list',{threadId:child});
-    if (before?.data?.length !== 0) throw Error('新会话已有排队输入');
-    const id = randomUUID();
-    const queued = await call('thread/queue/add',{threadId:child,
-      clientUserMessageId:id,input:[{type:'text',text}]});
-    if (queued?.queuedSubmission?.clientUserMessageId !== id ||
-        queued.queuedSubmission.input?.[0]?.text !== text) throw Error('无法确认恢复命令已排队');
-    return id;
-  });
+  const before = await call('thread/queue/list',{threadId:child});
+  if (before?.data?.length !== 0) throw Error('新会话已有排队输入');
+  const id = randomUUID();
+  const queued = await call('thread/queue/add',{threadId:child,
+    clientUserMessageId:id,input:[{type:'text',text}]});
+  if (queued?.queuedSubmission?.clientUserMessageId !== id ||
+      queued.queuedSubmission.input?.[0]?.text !== text) throw Error('无法确认恢复命令已排队');
+  return id;
 }
 
 async function queueMatches(call, source, child, id) {
@@ -138,11 +127,6 @@ async function queueMatches(call, source, child, id) {
   const item=data?.[0];
   return data?.length===1 && item?.clientUserMessageId===id && item.input?.length===1 &&
     item.input[0].type==='text' && item.input[0].text===command(source);
-}
-
-// A stalled editor may have a bound Goal but never consume its original input.
-async function stillQueued(options, source, child, id) {
-  return session(options, call=>queueMatches(call,source,child,id));
 }
 
 // In legacy history mode the first user message overwrites SQLite's title
@@ -165,4 +149,4 @@ async function syncTitle(options, source, child, name) {
   });
 }
 
-module.exports = {session, create, enqueue, queueMatches, stillQueued, syncTitle};
+module.exports = {session, create, enqueue, addToQueue, queueMatches, syncTitle};

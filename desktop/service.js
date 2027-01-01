@@ -5,14 +5,14 @@ const {createInterface}=require('node:readline');
 const {setTimeout:wait}=require('node:timers/promises');
 const {execFileSync}=require('node:child_process');
 const desk=require('./core'),detect=require('../src/detect'),handoff=require('../src/handoff');
-const {redact,redactValue,redactGateway}=require('../src/privacy');
+const {redact,redactValue}=require('../src/privacy');
 const {RequestGateway}=require('./gateway');
 const home=path.resolve(process.env.CODEX_HOME||path.join(os.homedir(),'.codex'));
 const file=path.join(os.homedir(),'.cc-switch','cc-switch.db');
 const storage=path.join(process.env.APPDATA||os.homedir(),'Code','User','globalStorage','paul-local.codex-pirten-full','handoffs');
 const state={},cache={},pending=new Map(),seen=new Map(),resumedAt=new Map();
+// Link empty children in the task tree without replaying an earlier command.
 const queued=new Map();
-let queueOnly=false;
 const readOnly=process.env.PIRTEN_DESKTOP_READONLY==='1';
 const settings=path.join(process.env.LOCALAPPDATA||os.homedir(),'Pirten','CodexCompanion','monitor.json');
 let globalEnabled=!readOnly,gatewayEnabled=!readOnly,paused=new Set(),since=Date.now(),settingsError=false;
@@ -23,13 +23,11 @@ if(!readOnly){
   try{
     const saved=JSON.parse(fs.readFileSync(settings,'utf8'));
     if(typeof saved.enabled!=='boolean'||
-       (saved.queueOnly!==undefined && typeof saved.queueOnly!=='boolean')||
        (saved.gatewayEnabled!==undefined && typeof saved.gatewayEnabled!=='boolean')||
        !Array.isArray(saved.paused)||
        !saved.paused.every(k=>typeof k==='string' && local(k)))throw Error();
     paused=new Set(saved.paused.map(detect.key));
     globalEnabled=saved.enabled;
-    queueOnly=saved.queueOnly??false;
     gatewayEnabled=saved.gatewayEnabled??true;
   }catch(e){
     if(e.code!=='ENOENT'){
@@ -52,8 +50,13 @@ const send=msg=>{
 };
 const text=s=>redact(String(s||'')).replace(/[\r\n\t\0]+/g,' ').trim().slice(0,100);
 function warn(message){send({event:'notice',message:text(message)});}
-function report(message,child,source){
-  last={message:text(message),child,source};
+let phaseTimer;
+function report(message,child,source,extra){
+  const phase=extra.delivered?'已送达':extra.capAt?'新建中':extra.queued?'发送中':
+    extra.round?'发送中':extra.opening?'接收中':undefined;
+  last={message:text(message),child,source,phase};
+  clearTimeout(phaseTimer);
+  if(phase)phaseTimer=setTimeout(()=>{delete last.phase;activityChanged=true;},8000).unref();
   send({event:'progress',...last});
 }
 let gatewayNotice=false,gatewayErrorAt=0;
@@ -85,14 +88,14 @@ function ready(){
   }catch{throw Error('续接需要 Python 3.10 或更新版本。');}
 }
 function cancel(key){
-  // A pause stops new handoffs. Only shutdown may interrupt an existing turn.
-  for(const task of pending.values())if((!key||task.key===key) && (stop||!task.running))task.control.abort();
+  // After opening, a pause must not prevent returning to the previous page.
+  for(const task of pending.values())if((!key||task.key===key) && (stop||!task.opened))task.control.abort();
 }
-function saveSettings(master,gateway,projects,manual=queueOnly){
+function saveSettings(master,gateway,projects){
   const temp=settings+'.'+process.pid+'.tmp';
   try{
     fs.mkdirSync(path.dirname(settings),{recursive:true});
-    fs.writeFileSync(temp,JSON.stringify({enabled:master,gatewayEnabled:gateway,queueOnly:manual,paused:[...projects]}),{flag:'wx'});
+    fs.writeFileSync(temp,JSON.stringify({enabled:master,gatewayEnabled:gateway,paused:[...projects]}),{flag:'wx'});
     fs.renameSync(temp,settings);
   }catch{
     try{fs.unlinkSync(temp);}catch{}
@@ -134,65 +137,52 @@ function checkReady(){
     else{since=Date.now();seen.clear();}
   }
 }
+// Serialize navigation, including the return trip, when two projects cap together.
+let delivery=Promise.resolve();
 async function handle(job){
   const key=detect.key(job.cwd),start=Math.max(since,resumedAt.get(key)||0);
   if(pending.has(job.id)||job.at<start||!roots.has(key))return;
   const control=new AbortController(),signal=control.signal;
-  const task={key,control,running:false};
+  const task={key,control,opened:false};
   pending.set(job.id,task);
   activityChanged=true;
   try{
-    await wait(2500,undefined,{signal});
-    ready();
-    if(!fs.statSync(job.cwd).isDirectory())throw Error('找不到本地项目目录。');
-    const result=await desk.deliver({home,storage,roots:new Set([key]),since:start,bin,signal,queueOnly,
-      active:()=>!stop&&!signal.aborted&&!!bin&&roots.has(key),report,
-      onStart(child,interrupt,steer){
-        Object.assign(task,{running:true,child,interrupt,steer,requests:new Set()});
-      },
-      onTurn(turn){task.turn=turn;activityChanged=true;},
-      onAssistant(message){
-        // Keep just the most recent sanitized excerpt in memory for this task.
-        task.preview=text(message);
-        activityChanged=true;
-      },
-      onDelivered({goalOK}){warn(goalOK?'恢复命令已在后台送达。':'恢复命令已在后台送达，请检查 Goal。');},
-      onInteraction(){
-        if(!task.notified)warn('后台续接无法代答交互请求，请从任务树手动查看。');
-        task.notified=true;
-      }},job);
-    if(result?.queueOnly)queued.set(result.child,job.id);
-    if((!result?.delivered || result.failed) && last?.source===job.id)warn(last.message||'请检查续接记录。');
+    // Only a final task_complete qualifies. Recheck after a short settling
+    // interval for a late cancellation or a just-blocked Goal.
+    await wait(250,undefined,{signal});
+    const run=async()=>{
+      signal.throwIfAborted();
+      ready();
+      if(!fs.statSync(job.cwd).isDirectory())throw Error('找不到本地项目目录。');
+      const originalWindow=windowId;
+      const result=await desk.deliver({home,storage,roots:new Set([key]),since:start,bin,signal,
+        active:()=>!stop&&!signal.aborted&&!!bin&&roots.has(key),
+        report(message,child,source,extra){
+          if(child && extra.queued)queued.set(child,source);
+          report(message,child,source,extra);
+        },
+        readRoute:()=>!multiple && originalWindow && windowId===originalWindow?desk.route(home):null,
+        open(child){
+          signal.throwIfAborted();
+          task.opened=true;
+          send({event:'open',child});
+        },
+        restore(child,id){send({event:'restore',child,id});},
+        onDelivered({child,goalOK}){
+          queued.delete(child);
+          warn(goalOK?'桌面端已接收恢复指令，可在新会话直接回复。':'新会话已收到恢复命令，请检查 Goal。');
+        }},job);
+      if(!result?.delivered && last?.source===job.id)warn(last.message||'请检查续接记录。');
+    };
+    const scheduled=delivery.then(run);
+    delivery=scheduled.catch(()=>{});
+    await scheduled;
   }catch(e){
     if(!signal.aborted)warn('续接已停止。'+text(e.message)+' 请核对记录，避免重复发送。');
   }finally{pending.delete(job.id);activityChanged=true;}
 }
-// Replies contain identifiers and fixed messages only. Never echo user input
-// into tray notifications, diagnostics, monitor.json or the handoff history.
-async function steer(m){
-  const {id,turn,request}=m;
-  if(![id,turn,request].every(detect.idOK))return warn('无法识别任务或指令编号。');
-  const reply=(ok,message,uncertain=false)=>send({event:'steered',id,turn,request,ok,message,uncertain});
-  const task=[...pending.values()].find(t=>t.child===id && t.turn===turn);
-  if(!task?.steer || task.control.signal.aborted)
-    return reply(false,'原轮次已结束或已变化，未发送。请核对当前任务。');
-  if(typeof m.text!=='string' || !m.text.trim() || m.text.length>12000 || m.text.includes('\0') || !m.text.isWellFormed())
-    return reply(false,'请输入 1 至 12000 个有效字符。');
-  if(task.requests.has(request))return reply(false,'这条指令已经提交过，请核对进度。',true);
-  if(task.sending)return reply(false,'上一条指令还在发送，请稍后再试。');
-  const instruction=m.text.trim();
-  if(redactGateway(instruction)!==instruction)return reply(false,'检测到疑似敏感信息，请移除后再发送。');
-  task.requests.add(request);
-  task.sending=true;
-  try{
-    await task.steer(turn,request,instruction);
-    reply(true,'当前轮次已接收，可继续追加。');
-  }catch{
-    reply(false,'未确认送达。请先核对任务进度，避免重复发送。',true);
-  }finally{task.sending=false;}
-}
 function scan(){
-  if(stop||!globalEnabled||problem||!bin||Date.now()-lastScan<2000)return;
+  if(stop||!globalEnabled||problem||!bin||Date.now()-lastScan<400)return;
   lastScan=Date.now();
   try{
     for(const job of desk.failures(home,roots,since,lastScan,seen))void handle(job);
@@ -209,7 +199,7 @@ let lastApplied;
 function monitor(){
   const gateway=requestGateway?.status()||null;
   lastApplied=gateway?.applied;
-  return {globalEnabled,gatewayEnabled,queueOnly,pausedCount:paused.size,problem,scanError,pending:pending.size,
+  return {globalEnabled,gatewayEnabled,pausedCount:paused.size,problem,scanError,pending:pending.size,
     gateway};
 }
 function tree(){
@@ -240,13 +230,7 @@ async function refresh(){
       }else if(need)continue;
       const key=row && detect.key(row.cwd);
       const latest=row && desk.latestRounds(rows).get(row.id);
-      const running=[];
-      for(const task of pending.values()){
-        if(!task.turn)continue;
-        const child=rows.find(r=>r.id===task.child);
-        if(child)running.push({...choice(child),turn:task.turn,preview:task.preview});
-      }
-      const status={event:'status',mode,byId,running,...(row?choice(row):{}),cwd:row?detect.plainPath(row.cwd):'',
+      const status={event:'status',mode,byId,...(row?choice(row):{}),cwd:row?detect.plainPath(row.cwd):'',
         ...monitor(),enabled:!!key && roots.has(key),local:!!key && local(key),latest:latest?.id,
         choices:rows.slice(0,60).map(choice),last,...reading};
       send(status);
@@ -256,7 +240,7 @@ async function refresh(){
 }
 function history(){
   const all=handoff.history(storage).filter(e=>e.desktop);
-  for(const e of all)if(e.queueOnly && detect.idOK(e.child) && detect.idOK(e.source))queued.set(e.child,e.source);
+  for(const e of all)if((e.queueOnly || e.queued) && !e.delivered && detect.idOK(e.child) && detect.idOK(e.source))queued.set(e.child,e.source);
   const entries=all.slice(0,12);
   if(entries.length)last={message:text(entries[0].state),child:entries[0].child,source:entries[0].source};
   return entries.map(e=>({time:new Date(e.time).toLocaleString('zh-CN',{hour12:false}),
@@ -282,23 +266,14 @@ input.on('line',async line=>{
       if(!visible && !initial && !activityChanged && oldProblem===problem && oldError===scanError && oldTitle===title &&
          lastApplied===requestGateway?.applied)return;
       activityChanged=false;
-    }else if(m.op==='steer'){
-      await steer(m);
-      return;
-    }else if(m.op==='interrupt'){
-      const task=[...pending.values()].find(t=>t.child===m.id && t.turn===m.turn);
-      if(!task || !detect.idOK(m.id) || !detect.idOK(m.turn))throw Error('后台轮次已变化，请刷新菜单。');
-      await task.interrupt(m.turn);
+    }else if(m.op==='steer' || m.op==='interrupt'){
+      return warn('请在桌面端的新会话中直接回复或停止。');
     }else if(m.op==='pin'){
       state.pin=detect.idOK(m.id)?m.id:null;
     }else if(m.op==='project'){
       const row=selection(desk.list(home)).row;
       if(!row || row.id!==m.id || detect.plainPath(row.cwd)!==m.cwd)throw Error('会话已变化，请重新选择。');
       configure(m.enabled,detect.key(row.cwd));
-    }else if(m.op==='queueOnly'){
-      if(readOnly || settingsError || typeof m.enabled!=='boolean')throw Error('当前无法修改续接方式。');
-      saveSettings(globalEnabled,gatewayEnabled,paused,m.enabled);
-      queueOnly=m.enabled;
     }else if(m.op==='global'){configure(m.enabled);}
     else if(m.op==='gateway'){await configureGateway(m.enabled);}
     else if(m.op==='tree'){send({event:'tree',items:tree()});return;}
@@ -307,6 +282,8 @@ input.on('line',async line=>{
     void refresh();
   }catch(e){warn(e.message);}
 });
+// Detection is independent of slower meter updates and window visibility.
+if(!readOnly)setInterval(scan,500).unref();
 input.on('close',()=>{stop=true;cancel();requestGateway?.stop();});
 process.once('exit',()=>requestGateway?.stop());
 syncGateway();

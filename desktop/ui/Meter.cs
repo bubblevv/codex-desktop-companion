@@ -112,7 +112,8 @@ namespace Pirten {
         }
         int footer=idle?85:minimal?99:small?188:341;
         line(footer);
-        string state=!String.IsNullOrEmpty(s.problem)?"待就绪":s.scanError?"巡检异常":s.pending>0?"续接中":
+        string state=!String.IsNullOrEmpty(s.problem)?"待就绪":s.scanError?"巡检异常":
+          s.last!=null && s.last.phase!=null?s.last.phase:s.pending>0?"续接中":
           s.id==null && s.globalEnabled?"总开关开":s.enabled?"续接开":"续接关";
         center(state,idle?101:minimal?111:small?199:353,11,s.scanError?Red:s.pending>0?Gold:s.enabled?Mint:Muted,true);
       }

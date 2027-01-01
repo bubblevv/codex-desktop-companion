@@ -300,7 +300,7 @@ test('source permission changes, a new input, a later stop and an abort all canc
   assert.equal(handoff.history(f.storage).length,0);
 });
 
-test('the background owner only consumes the exact original queued input',async()=>{
+test('desktop pickup verifies the exact original queued input',async()=>{
   const source=randomUUID(),child=randomUUID(),id=randomUUID();
   const text='codex resume '+source;
   const item={clientUserMessageId:id,input:[{type:'text',text}]};
@@ -315,44 +315,57 @@ test('the background owner only consumes the exact original queued input',async(
     [{...item,input:[{type:'other',text}]}]])assert.equal(await matches(data),false);
 });
 
-for(const situation of ['queue changed','source changed','resume failed','confirmed then failed'])
-test('background handoff never opens a link or resends when '+situation,async t=>{
+for(const situation of ['queue changed','source changed','open failed','received','user switched','late route','no route','return failed'])
+test('desktop owns the turn and never resends when '+situation,async t=>{
   const f=fixture(t),source=f.add(),messageId=randomUUID();
   const [job]=desk.failures(f.home,f.roots,f.now-1,f.now,new Map());
-  const previous=randomUUID();
-  // A later failure record must not make an hour-old handoff look brand new.
+  const previous=randomUUID(),original=randomUUID();
   handoff.claim(f.storage,previous)({source:previous,child:job.id,time:f.now,deliveredAt:f.now-3600000});
-  let child,queued=0,resumes=0,opens=0,receipts=0;
+  let child,queued=0,route=situation==='no route'?null:original,connected=false;
+  const events=[];
   t.mock.method(codex,'create',async()=>{
     child=f.add(desk.client,'续接',{first_user_message:''});
     return child.id;
   });
-  t.mock.method(codex,'enqueue',async()=>{queued++;return messageId;});
+  t.mock.method(codex,'addToQueue',async()=>{queued++;return messageId;});
   t.mock.method(codex,'syncTitle',async()=>{});
-  t.mock.method(codex,'session',async(opts,run)=>run(async(method,params)=>{
-    assert.equal(params.threadId,child.id);
-    if(method==='thread/queue/list'){
+  t.mock.method(codex,'session',async(opts,run)=>{
+    connected=true;
+    try{return await run(async(method,params)=>{
+      assert.equal(params.threadId,child.id);
+      assert.equal(method,'thread/queue/list','companion must not own the turn');
       if(situation==='source changed')f.db.prepare('UPDATE threads SET archived=1 WHERE id=?').run(source.id);
       return {data:situation==='queue changed'?[]:[{clientUserMessageId:messageId,
         input:[{type:'text',text:detect.command(source.id)}]}]};
-    }
-    if(method==='thread/resume'){
-      resumes++;
-      assert.equal(params.excludeTurns,true);
-      if(situation==='resume failed')throw Error('native unavailable');
-      f.db.prepare('UPDATE threads SET first_user_message=? WHERE id=?').run(detect.command(source.id),child.id);
-      return {thread:{id:child.id}};
-    }
-    assert.equal(method,'thread/read');
-    assert.equal(params.includeTurns,false);
-    return {thread:{id:child.id,status:{type:'systemError'}}};
-  }));
-  const run=()=>desk.deliver({...f,since:f.now-1,active:()=>true,open:()=>opens++,onDelivered:()=>receipts++},job);
-  if(situation==='resume failed')await assert.rejects(run(),/native unavailable/);
-  else assert.equal((await run()).delivered,situation==='confirmed then failed');
+    });}finally{connected=false;}
+  });
+  const run=()=>desk.deliver({...f,since:f.now-1,active:()=>true,readRoute:()=>route,
+    open(id){
+      assert.equal(connected,false);
+      assert.equal(id,child.id);
+      events.push('open');
+      if(situation==='open failed')throw Error('desktop unavailable');
+      if(situation==='late route')setTimeout(()=>{route=id;},30);
+      else route=id;
+      f.db.prepare('UPDATE threads SET first_user_message=? WHERE id=?').run(detect.command(source.id),id);
+    },
+    onDelivered(){
+      events.push('receipt');
+      if(situation==='user switched')route=randomUUID();
+    },
+    restore(id,page){
+      events.push('return');
+      assert.equal(id,child.id);assert.equal(page,original);
+      if(situation==='return failed')throw Error('return failed');
+      route=page;
+    }},job);
+  const sent=!['queue changed','source changed','open failed'].includes(situation);
+  if(situation==='open failed')await assert.rejects(run(),/desktop unavailable/);
+  else assert.equal((await run()).delivered,sent);
   await run();
   assert.equal(queued,1);
-  assert.equal(resumes,situation.includes('failed')?1:0);
-  assert.equal(receipts,situation==='confirmed then failed'?1:0);
-  assert.equal(opens,0);
+  const expected=sent?['open','receipt']:situation==='open failed'?['open']:[];
+  if(['received','late route','return failed'].includes(situation))expected.push('return');
+  assert.deepEqual(events,expected);
+  assert.equal(!!handoff.history(f.storage)[0].delivered,sent);
 });
