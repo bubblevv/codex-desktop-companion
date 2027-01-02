@@ -13,7 +13,7 @@ VERSION = json.loads((ROOT/'package.json').read_text('utf8'))['version']
 NAME = 'Pirten-Pro-' + VERSION
 FILES = [
     'vscode/wire.js','desktop/editor.js',
-    'package.json','desktop/core.js','desktop/service.js','desktop/gateway.js','desktop/README.md',
+    'package.json','desktop/core.js','desktop/runtime.js','desktop/service.js','desktop/gateway.js','desktop/README.md',
     'tools/install_skill.py','rules/resume-text-only.md',
     *('counter/'+s+'.js' for s in ('meter','sessions','rounds')),
     *('src/'+s+'.js' for s in ('codex','names','detect','goals','handoff','privacy','request-redaction')),

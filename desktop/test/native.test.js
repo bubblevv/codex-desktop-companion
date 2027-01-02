@@ -105,7 +105,8 @@ async function serviceHandoff({base,home,requests,hold,startFailure,opts,expecte
   }
 }
 
-for(const [kind,notice,withGoal,service] of [
+for(const [kind,notice,withGoal,service,threadSource='user'] of [
+  ['automatically created 130-round thread via service', 'GPT '+roundLimit.replace('80','130'),false,true,'agent_created_thread'],
   ['VS Code without ChatGPT', 'GPT '+callLimit.replace('95','100'),false,'editor'],
   ['VS Code with a goal', 'GPT '+roundLimit.replace('80','130'),true,'editor'],
   ['95 calls via service after upgrade',callLimit,false,true],
@@ -165,7 +166,7 @@ test((service==='editor'?'editor picks up a single queued turn in ':'desktop rec
     const target=editor?vscode.target():null;
     const opts={home,cwd,bin:editor?target.bin:bin,client:editor?'codex_vscode':'codex_work_desktop'};
     const startFailure=()=>codex.session(opts,async call=>{
-      const {thread}=await call('thread/start',{cwd,model:'gpt-5.4',modelProvider:'localmock',historyMode:'paginated',threadSource:'user',approvalPolicy:'never',permissions:':danger-full-access'});
+      const {thread}=await call('thread/start',{cwd,model:'gpt-5.4',modelProvider:'localmock',historyMode:'paginated',threadSource,approvalPolicy:'never',permissions:':danger-full-access'});
       const threadId=thread.id;
       await call('thread/name/set',{threadId,name:'演示任务'});
       await call('turn/start',{threadId,input:[{type:'text',text:'mock desktop failure'}]});

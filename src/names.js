@@ -28,7 +28,7 @@ function resolve(job, entries, lookup) {
     // Older bare resumes often have only "恢复 Codex 会话 <id>" as their title.
     const title = clean(row?.name) || clean(row?.title);
     const automatic = [CLIENT,'pirten_desktop'].includes(row?.originator) && row.thread_source===row.originator;
-    const placeholder = !title && ['codex_vscode','codex_work_desktop','Codex Desktop'].includes(row?.originator) && row.thread_source==='user';
+    const placeholder = !title && ['codex_vscode','codex_work_desktop','Codex Desktop'].includes(row?.originator) && ['user','agent_created_thread'].includes(row.thread_source);
     let parent = parents.get(id);
     if (!parent && (automatic || placeholder)) {
       const match = /^codex resume (\S+)$/i.exec(row.first_user_message?.trim());

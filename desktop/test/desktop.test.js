@@ -495,9 +495,11 @@ test('desktop pickup verifies the exact original queued input',async()=>{
     [{...item,input:[{type:'other',text}]}]])assert.equal(await matches(data),false);
 });
 
-for(const situation of ['queue changed','source changed','open failed','received','user switched','late route','no route','return failed'])
+for(const situation of ['queue changed','source changed','open failed','received','agent-created source','user switched','late route','no route','return failed'])
 test('desktop owns the turn and never resends when '+situation,async t=>{
-  const f=fixture(t),source=f.add(),messageId=randomUUID();
+  const f=fixture(t),messageId=randomUUID();
+  const source=situation==='agent-created source'
+    ?f.add('Codex Desktop','Independent',{thread_source:'agent_created_thread'}):f.add();
   const [job]=desk.failures(f.home,f.roots,f.now-1,f.now,new Map());
   const previous=randomUUID(),original=randomUUID();
   handoff.claim(f.storage,previous)({source:previous,child:job.id,time:f.now,deliveredAt:f.now-3600000});
@@ -545,7 +547,116 @@ test('desktop owns the turn and never resends when '+situation,async t=>{
   await run();
   assert.equal(queued,1);
   const expected=sent?['open','receipt']:situation==='open failed'?['open']:[];
-  if(['received','late route','return failed'].includes(situation))expected.push('return');
+  if(['received','agent-created source','late route','return failed'].includes(situation))expected.push('return');
   assert.deepEqual(events,expected);
   assert.equal(!!handoff.history(f.storage)[0].delivered,sent);
+});
+
+test('independent agent-created threads share the meter, task tree and cap scanner',async t=>{
+  const f=fixture(t), plain=f.add('Codex Desktop','Regular');
+  const make=(label,attrs={},origin='Codex Desktop')=>f.add(origin,label,{thread_source:'agent_created_thread',...attrs});
+  const a=make('Mirror A'), b=make('Mirror B',{},'codex_work_desktop'), editor=make('Editor',{},'codex_vscode');
+  for(const opts of [{archived:1},{attached_thread_parent_id:plain.id},{agent_path:'/task'},
+      {thread_source:'subagent'},{rollout_path:path.join(f.home,'invalid')},{cwd:'relative'}])make('ignore',opts);
+  for(const name of ['other','pirten_desktop','pirten_handoff'])make('ignore',{},name);
+  const all=desk.list(f.home,null,true), desktop=[plain,a,b], linked=[...desktop,editor];
+  const ids=rows=>rows.map(r=>r.id).sort();
+  assert.deepEqual(ids(desk.list(f.home)),ids(desktop));
+  assert.deepEqual(ids(all),ids(linked));
+  assert.deepEqual(ids(desk.taskTree(all)),ids(linked));
+  for(const accepted of [a,b,editor]) {
+    const sel=desk.select(all,accepted.name,{},accepted.id,'1',false);
+    assert.ok(sel.byId && sel.row.id===accepted.id);
+    assert.equal(desk.select(all,plain.name,{},accepted.id,'1').row,undefined);
+  }
+  const insert=f.cc.prepare("insert into proxy_request_logs values(?,'codex','proxy',200,null,?,100,10,80,500,0.1)");
+  for(const row of [plain,a,b,b,editor])insert.run('codex_'+row.id,Math.floor(f.now/1000));
+  const cache={};
+  for(const [r,n] of [[a,1],[b,2],[plain,1],[b,2],[editor,1]]){
+    const read=await desk.reading(f,all,all.find(v=>v.id===r.id),cache);
+    assert.equal(read.calls,n);
+    // Repeated signatures in B are deliberately ambiguous; do not invent rounds.
+    assert.equal(read.users,n===1?1:undefined);
+    assert.equal(read.mainCalls+read.agentCalls+read.unknownCalls+read.empty,n);
+  }
+  const since=f.now-1, seen=new Map();
+  const scan=connected=>desk.monitor(f.home,f.roots,since,f.now,seen,connected);
+  assert.deepEqual(ids(desk.failures(f.home,f.roots,since,f.now,new Map())),ids(desktop));
+  const jobs=scan(r=>!desk.isEditor(r));
+  assert.deepEqual(ids(jobs),ids(desktop));
+  const connected=scan(()=>true);
+  assert.deepEqual(ids(connected),[editor.id]);
+  assert.deepEqual(scan(()=>true),[]);
+  for(const job of [...jobs,...connected]){
+    assert.ok(desk.current(f.home,f.roots,job,since));
+    assert.ok(!desk.current(f.home,new Set(),job,since));
+    f.db.prepare("UPDATE threads SET thread_source=? WHERE id=?").run(
+      job.thread_source==='user'?'agent_created_thread':'user',job.id);
+    assert.ok(!desk.current(f.home,f.roots,job,since),'a changed source must invalidate the pending job');
+  }
+});
+test('same-name independent threads stay separate across windows and handoff rounds',t=>{
+  const f=fixture(t),r=f.add('Codex Desktop','Twin');
+  const a=f.add('Codex Desktop','Twin',{thread_source:'agent_created_thread'});
+  const child=f.add(desk.client,'Twin · 第 2 轮',{first_user_message:detect.command(a.id)});
+  const rows=desk.list(f.home,null,true), st={};
+  const tree=desk.taskTree(rows);
+  assert.equal(tree.length,2);
+  assert.deepEqual(tree.find(x=>x.id===a.id).rounds.map(x=>x.id),[child.id]);
+  assert.deepEqual(tree.find(x=>x.id===r.id).rounds,[]);
+  assert.equal(desk.latestRounds(rows).get(a.id).id,child.id);
+  assert.equal(desk.select(rows,'Twin',st,a.id,'w',false).row.id,a.id);
+  assert.equal(desk.select(rows,'Twin',st,undefined,'w',false).row,undefined);
+  assert.equal(desk.select(rows,'Twin',st,a.id,'w',true).row,undefined);
+  st.pin=a.id;
+  assert.equal(desk.select(rows,'Twin',st,a.id,'w',true).row.id,a.id);
+  assert.equal(desk.select(rows,'Twin',st,r.id,'w',false).row.id,r.id);
+  assert.equal(st.pin,null);
+  assert.equal(desk.select(rows,'Twin',st,null,'w',false).row,undefined);
+});
+
+test('service shares project controls, task tree and meter for ordinary and agent-created threads',async t=>{
+  const f=fixture(t);
+  const a=f.add('Codex Desktop','Stat view',{thread_source:'agent_created_thread'});
+  const b=f.add('Codex Desktop','Ordinary');
+  fs.cpSync(path.resolve(__dirname,'../../skills'),path.join(f.home,'skills'),{recursive:true});
+  fs.copyFileSync(path.resolve(__dirname,'../../rules/resume-text-only.md'),path.join(f.home,'AGENTS.md'));
+  fs.writeFileSync(path.join(f.home,'codex.exe'),'');
+  fs.mkdirSync(path.join(f.home,'.cc-switch'));
+  f.cc.prepare("insert into proxy_request_logs values(?,'codex','proxy',200,null,?,100,10,80,500,0.1)").run('codex_'+a.id,Math.floor(f.now/1000));
+  f.cc.exec("VACUUM INTO '"+path.join(f.home,'.cc-switch','cc-switch.db').replaceAll("'","''")+"'");
+  const routes=new DatabaseSync(path.join(f.home,'.codex-global-state.sqlite'));
+  routes.exec('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)');
+  const go=r=>routes.prepare("INSERT OR REPLACE INTO settings VALUES('desktop-last-route-v1',?)").run(JSON.stringify('/local/'+r.id));
+  const child=require('node:child_process').spawn(process.execPath,['--no-warnings',path.resolve(__dirname,'../service.js')],{
+    windowsHide:true,env:{...process.env,USERPROFILE:f.home,HOME:f.home,LOCALAPPDATA:f.home,APPDATA:f.home,CODEX_HOME:f.home,
+    PIRTEN_DESKTOP_READONLY:'0',PIRTEN_GATEWAY_DISABLE:'1'},timeout:10000});
+  const next=require('node:readline').createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  const closed=new Promise(resolve=>child.on('close',resolve));
+  const call=async obj=>{
+    child.stdin.write(JSON.stringify(obj)+'\n');
+    const {value}=await next.next();assert.ok(value);return JSON.parse(value);
+  };
+  const view={op:'view',title:'ChatGPT',visible:true,windowId:'main',bin:path.join(f.home,'codex.exe')};
+  try{
+    go(a);
+    const s=await call(view);
+    assert.equal(s.id,a.id);assert.equal(s.byId,true);
+    assert.equal(s.calls,1);assert.equal(s.users,1);assert.equal(s.assistant,0);
+    assert.equal(s.local,true);assert.equal(s.enabled,true);
+    const paused=await call({op:'project',enabled:false,id:a.id,cwd:s.cwd});
+    assert.equal(paused.event,'status');assert.equal(paused.enabled,false);assert.equal(paused.pausedCount,1);
+    const tree=await call({op:'tree'});
+    assert.deepEqual(tree.items.map(r=>r.id).sort(),[a.id,b.id].sort());
+    go(b);
+    const ordinary=await call(view);assert.equal(ordinary.id,b.id);assert.equal(ordinary.calls,null);
+    assert.equal(ordinary.enabled,false);
+    const resumed=await call({op:'project',enabled:true,id:b.id,cwd:ordinary.cwd});
+    assert.equal(resumed.enabled,true);assert.equal(resumed.pausedCount,0);
+    const manual=await call({op:'pin',id:a.id});assert.equal(manual.id,a.id);assert.equal(manual.calls,1);
+    assert.equal(manual.enabled,true);
+    const auto=await call({op:'pin',id:''});assert.equal(auto.id,b.id);
+    const editor=await call({...view,editor:true});
+    assert.ok(editor.choices.some(r=>r.id===a.id));assert.equal(editor.id,undefined);
+  }finally{routes.close();child.stdin.end();assert.equal(await closed,0);}
 });

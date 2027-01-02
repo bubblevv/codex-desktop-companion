@@ -7,6 +7,8 @@ const {sessionBreakdown}=require('../counter/rounds');
 const detect=require('../src/detect'), names=require('../src/names'), goals=require('../src/goals');
 const codex=require('../src/codex'), handoff=require('../src/handoff');
 
+const {desktopRuntime}=require('./runtime');
+
 const client='pirten_desktop';
 const clients=new Set(['codex_work_desktop','Codex Desktop',client]);
 const editors=new Set(['codex_vscode',detect.CLIENT]);
@@ -15,7 +17,7 @@ function adapter(row){return isEditor(row)?detect.CLIENT:client;}
 function eligible(row,home,roots,allowed){
   if(!row || !detect.eligible(row,home,roots,allowed) || !path.isAbsolute(row.cwd))return false;
   return row.originator===adapter(row) ? row.thread_source===row.originator :
-    row.thread_source==null || row.thread_source==='user';
+    row.thread_source==null || row.thread_source==='user' || row.thread_source==='agent_created_thread';
 }
 const scope={
   extra:', thread_source,sandbox_policy,approval_mode',
@@ -252,9 +254,10 @@ async function deliver(options,job){
       const latest=goals.read(home,job.id);
       return snapshot?goals.sameSource(latest,snapshot):!latest;
     };
+    const bin=editor?options.bin:await desktopRuntime(options.bin,signal);
     if(!stillValid())return record('来源已变化，已停止');
     const series=names.series(home,job,entries);
-    const opts={bin:options.bin,cwd,home,signal,client,profile:profile(job)};
+    const opts={bin,cwd,home,signal,client,profile:profile(job)};
     child=await codex.create(opts,job,series);
     record('已创建独立续接会话',{child,round:series.round+1});
     const safe=()=>stillValid() && goals.related(home,job,child,false,client);
