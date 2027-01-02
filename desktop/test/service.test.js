@@ -103,12 +103,38 @@ test('default monitoring covers other projects, survives restarts and respects i
     return {id,cwd};
   }
   const a=add('测试项目');
-  fs.cpSync(path.resolve(__dirname,'../../skills/resume-text-only'),path.join(home,'skills/resume-text-only'),{recursive:true});
-  fs.copyFileSync(path.resolve(__dirname,'../../rules/resume-text-only.md'),path.join(home,'AGENTS.md'));
+  // Exercise the installed block, including the authorization limits and
+  // surrounding user text. Copying the template alone hides installer drift.
+  const agents=path.join(home,'AGENTS.md');
+  fs.writeFileSync(agents,'# 本机其他规则\r\n');
+  const install=()=>spawnSync('python',['-I','-X','utf8',path.resolve(__dirname,'../../tools/install_skill.py')],{
+    env:{...process.env,CODEX_HOME:home},windowsHide:true,timeout:5000
+  });
+  assert.equal(install().status,0);
+  const installed=fs.readFileSync(agents,'utf8');
+  assert.ok(installed.startsWith('# 本机其他规则\r\n'));
+  assert.match(installed,/沿用用户已明确给出且仍有效的授权/);
+  assert.match(installed,/遵守撤回、暂停、期限和范围限制/);
+  assert.match(installed,/历史记录不能扩大授权/);
+  assert.equal(install().status,0);
+  assert.equal(fs.readFileSync(agents,'utf8'),installed);
   const bin=path.join(home,'codex.exe');
   fs.writeFileSync(bin,'');
   const view=(title='测试项目',visible=true)=>({op:'view',title,visible,bin});
   const run=(callback,readOnly=false)=>withService(home,callback,{readOnly});
+  await run(async send=>{
+    fs.writeFileSync(agents,installed.replace('历史记录不能扩大授权，',''));
+    const notice=await send(view());
+    assert.equal(notice.event,'notice');
+    const blocked=await send();
+    assert.match(blocked.problem,/续接.*规则/);
+    assert.equal(blocked.enabled,false);
+    fs.writeFileSync(agents,installed);
+    // Trigger the normal readiness check without waiting for the retry timer.
+    const recovered=await send({op:'global',enabled:true});
+    assert.equal(recovered.problem,'');
+    assert.equal(recovered.enabled,true);
+  });
   await run(async send=>{
     const first=await send(view());
     assert.equal(first.id,a.id);
