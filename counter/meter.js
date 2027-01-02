@@ -41,6 +41,32 @@ function select(rows,editor,pinned,view={}) {
   return {mode:'请打开 Codex 会话或点击选择'};
 }
 
+// The counter also ships on its own. Keep the same notice in cap.json for
+// desktop, VS Code and Python recovery. The parity test checks the exact pattern.
+const amount = String.raw`([1-9][0-9]{0,8})`;
+const separator = String.raw`[，,。.；;]\s*`;
+const reached = String.raw`已达(?:到)?\s*`;
+const rounds = String.raw`${reached}${amount}\s*轮上限`;
+const calls = String.raw`累计调用${reached}${amount}\s*次上限`;
+const context = String.raw`上下文(?:已(?:达到或)?接近\s*|${reached})${amount}[Kk]\s*上限`;
+const restart = '请(?:直接)?(?:新(?:开|建)(?:一个)?会话|开启(?:一个)?新会话)继续';
+
+// An explanation can change without changing the limit. Only accept bounded
+// counting clauses. Do not consume unrelated errors or further instructions.
+const blocked = [
+  '请(?!求)','勿','不再继续','停止','暂停','拒绝','禁止','取消','中断','不能','不可','不要','不得','无需','稍后','重试',
+  '拦截','敏感','凭证','口令','认证','授权','密钥','私钥','密码','令牌','隐私','安全','风控','违规','审核','权限',
+  '配额','额度','余额','限流','账号','账户','钱包','充值','失败','错误','异常'
+].join('|');
+const subject = '(?:上限|历史助手|工具调用|重发|助手|累计调用|调用次数|统计|计数|此前|前面|本次请求|本轮|已有|已完成|合格记录|上下文|轮数|跨日|符合平台截断)';
+const detail = String.raw`(?:(?!(?:${blocked}))[一-龥0-9、：: \t]){1,72}`;
+const callNotes = `(?:(?:跨日|重发)${detail}${separator}){0,2}`;
+const notes = `(?:${separator}${subject}${detail}){0,6}(?:（${subject}${detail}）)?`;
+const capPattern = new RegExp(
+  String.raw`^(?:GPT[ \t]+)?(?:当前|本)会话`+
+  `(?:${rounds}${separator}|${calls}${separator}${callNotes}|${context}${separator})`+
+  String.raw`${restart}${notes}[。.]?\s*$`, 'i');
+
 function capNotice(error) {
   if (typeof error!=='string' || error.length>16384) return;
   let message=error.replace(/^上游错误\s*\(400\)\s*[:：]\s*/,'').trim();
@@ -48,18 +74,12 @@ function capNotice(error) {
     try { message=JSON.parse(message)?.error?.message; } catch { return; }
   }
   if (typeof message!=='string') return;
-  message=message.replace(/^GPT[ \t]+/i,'');
-  // Keep both the unit and the reported limit when reading older sessions.
-  const match=/^(?:当前会话已达\s*(80|100)\s*轮上限|本会话累计调用已达\s*(95|100)\s*次上限)[，,]\s*(.*?)[。.]?\s*$/.exec(message);
-  if (match) {
-    const [,rounds,calls,notice]=match;
-    const short=/^请新开会话继续(?:（前面已(?:合格记录|完成对话)不受影响）)?$/.test(notice);
-    const full=rounds
-      ? '请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定'
-      : '跨日不清零，重发也可能计次。请新开会话继续，已有合格记录不受影响';
-    if (short || notice===full) return {kind:rounds?'rounds':'calls',value:Number(rounds||calls)};
-  }
-  if (/^当前会话上下文已接近\s*250K\s*上限[，,]\s*请直接新开一个会话继续(?:（此前已完成的轮次会自动保留计入通过率）)?[。.]?\s*$/i.test(message)) return {kind:'context'};
+  // Only the server's session limit and explicit restart instruction count.
+  // Accept bounded counting notes, but reject conflicting instructions or other failures.
+  const match=capPattern.exec(message);
+  if (!match) return;
+  const [,rounds,calls,context]=match;
+  return {kind:rounds?'rounds':calls?'calls':'context',value:Number(rounds||calls||context)};
 }
 
 function localDay(now) {
@@ -219,4 +239,4 @@ function display(reading) {
     foreground:level==='normal' && (inputRounds?.assistant ?? calls-empty)>=15 ? 'testing.iconPassed' : undefined};
 }
 
-module.exports={editorId,projectThreads,select,readCounts,display,projectSpend,usageText,inputRounds,limits};
+module.exports={editorId,projectThreads,select,readCounts,display,projectSpend,usageText,inputRounds,limits,capPattern};

@@ -2,7 +2,7 @@
   "name": "pirten-pro",
   "description": "Pirten 专业版，统一管理 ChatGPT 桌面端和 VS Code 的 Codex 会话。",
   "repository": "github:bubblevv/pirten-pro",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "license": "UNLICENSED",
   "engines": {

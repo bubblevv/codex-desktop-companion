@@ -2,11 +2,13 @@
 
 一个 Windows 托盘程序管理 ChatGPT 桌面端和 VS Code 的本机 Codex 会话。沿用桌面版的会话统计、触顶续接、Goal 核对、任务树和模型请求脱敏。可单独用桌面端，也可以只开 VS Code 和伴侣。
 
-**[下载 Windows x64 程序包](https://github.com/bubblevv/pirten-pro/releases/download/v2.0.0/Pirten-Pro-2.0.0.zip)** · [版本说明和文件校验值](https://github.com/bubblevv/pirten-pro/releases/tag/v2.0.0) · [安装与使用](#安装与使用)
+**[下载已发布的 2.0.0 程序包](https://github.com/bubblevv/pirten-pro/releases/download/v2.0.0/Pirten-Pro-2.0.0.zip)** · [版本说明和文件校验值](https://github.com/bubblevv/pirten-pro/releases/tag/v2.0.0) · [安装与使用](#安装与使用)
 
 原 Codex 桌面伴侣已更名为 Pirten 专业版。[触顶续接](https://github.com/bubblevv/codex-pirten-full)和[轮次统计](https://github.com/bubblevv/codex-rounds)的后续开发集中在本仓库。程序包已包含 VS Code 联动扩展和计数模块，无需另装旧版。
 
-## 2.0.0 统一版
+## 2.0.1 统一版
+
+本地构建的 2.0.1 兼容 130 轮及后续阈值变化，也支持上游调整计数说明。上方下载链接指向已发布的 2.0.0，构建当前版本见[从源码构建](#从源码构建)。
 
 触顶后，伴侣在同一个项目新建独立会话，核对权限、模型、目标和剩余预算，放入一条恢复指令。会话回到来源应用执行，任务树中的“打开最新一轮”也遵循这个规则。
 
@@ -21,7 +23,7 @@
 
 - **模型请求脱敏**默认开启。在侧栏或托盘菜单单独切换，不影响自动续接和统计。勾选表示已启用，旁边的“已接入”或“未接入”反映当前本机路由配置。
 - 脱敏覆盖共用当前 Codex → CC Switch 路由的所有供应商。如果换用其他 API 但仍走同一路由，请按需取消勾选。直连其他地址的请求不经过此网关。
-- **自动续接**识别 Pirten 明确要求新开会话的 80 或 100 轮、95 或 100 次调用、上下文接近 250K 等触顶提示，支持带 GPT 前缀的报错。75 轮或 90 次开始预警，本地读数不会触发续接。
+- **自动续接**从 Pirten 最终报错读取实际的轮数、累计调用次数或上下文上限。上限从 80 轮调整到 130 轮时，无需再更新数字列表。只有明确要求新开会话的会话级报错才能触发。75 轮或 90 次开始的本地预警不触发续接。
 - **进度**在侧栏依次显示“新建中”“发送中”“接收中”和“已送达”。通过“查看续接记录”核对从触顶到送达的耗时。
 - **会话统计**按会话 ID 跟随同名任务，分别显示主会话和子代理的成功调用数。用户、助手轮次只统计主会话。
 
@@ -33,7 +35,7 @@
 
 1. 将程序包完整解压到新目录。等旧伴侣的续接和代理请求结束，从托盘退出旧版。保存工作并关闭使用旧插件的 VS Code 窗口。
 2. **两端一起用**时，安装本机 VS Code 1.110+ 和 OpenAI Codex 扩展，双击“安装统一版.cmd”。它同步恢复组件、安装同版本联动扩展并启动伴侣。重新打开 VS Code，在可信本机项目中点击状态栏“联动已暂停”，选择“启用联动”。已有窗口需全部重新加载。
-3. **只用桌面端**时，双击“更新续接组件.cmd”，再运行 PirtenPro.exe。以后需要 VS Code 时，可在扩展视图中选择“从 VSIX 安装”，使用随包的 Pirten-Pro-VSCode-2.0.0.vsix。
+3. **只用桌面端**时，双击“更新续接组件.cmd”，再运行 PirtenPro.exe。以后需要 VS Code 时，可在扩展视图中选择“从 VSIX 安装”，使用随包的 Pirten-Pro-VSCode-2.0.1.vsix。
 4. 在托盘确认“自动续接总开关”和“模型请求脱敏”。首次接入或切换路由后重启使用该路由的客户端。伴侣不会补发安装前的触顶记录。
 
 两个安装入口都会更新 CODEX_HOME 下的纯文本恢复组件和 AGENTS.md 中的续接规则。已有文件变更前会备份到 `backups/codex-pirten-full`。如检测到已运行的伴侣，请先从托盘退出再重试。
@@ -62,7 +64,7 @@ node --test desktop/test/*.test.js
 python -X utf8 -m unittest discover -s desktop/test -p "test_*.py"
 ~~~
 
-程序包位于 dist/Pirten-Pro-2.0.0.zip。请保留同目录的配套文件，单独复制 EXE 无法运行。原生桌面和 VS Code 联调方法见[源码和验证](desktop/README.md#源码和验证)。
+程序包位于 dist/Pirten-Pro-2.0.1.zip。请保留同目录的配套文件，单独复制 EXE 无法运行。原生桌面和 VS Code 联调方法见[源码和验证](desktop/README.md#源码和验证)。
 
 ## 侧栏和任务树
 

@@ -45,8 +45,12 @@ function fixture(t) {
   return {home,cwd,db,cc,roots,now,add,file,storage};
 }
 
-test('the desktop meter and final error agree on the 80-round and 95-call limits',async t=>{
+test('meter, handoff and goal recovery agree on session caps regardless of the reported limit',async t=>{
+  const rule=require('../../skills/resume-text-only/scripts/cap.json');
+  const {capPattern}=require('../../counter/meter');
+  assert.ok(rule.message.endsWith(capPattern.source.slice(1)),'sync the shared cap.json notice with the standalone meter');
   const f=fixture(t);
+  const cases=[];
   const insert=f.cc.prepare("INSERT INTO proxy_request_logs VALUES(?,'codex','proxy',400,?,1,0,0,0,500,0)");
   for(const [notice,kind] of [
     [cap.split('cause: ')[1],'rounds'],
@@ -58,12 +62,37 @@ test('the desktop meter and final error agree on the 80-round and 95-call limits
     ['GPT 本会话累计调用已达 100 次上限，跨日不清零，重发也可能计次。请新开会话继续，已有合格记录不受影响。','calls'],
     ['GPT 当前会话已达 100 轮上限，请新开会话继续。上限按历史助手轮数计算，工具调用也可能增加轮数。本次请求不计分，已有记录仍按会话质量判定。','rounds'],
     ['GPT 当前会话已达 100 轮上限，请稍后重试',undefined],
-    ['GPT 本会话累计调用已达 80 次上限，请新开会话继续',undefined],
+    ['GPT 本会话累计调用已达 80 次上限，请新开会话继续','calls'],
     ['GPTX 当前会话已达 100 轮上限，请新开会话继续',undefined],
     ['提示 GPT 本会话累计调用已达 100 次上限，请新开会话继续',undefined],
     ['当前会话上下文已接近 250K 上限，请直接新开一个会话继续','context'],
-    ['当前会话已达 95 轮上限，请新开会话继续',undefined],
-    ['本会话累计调用已达 80 次上限，请新开会话继续',undefined],
+    ['GPT '+cap.split('cause: ')[1].replace('80','130'),'rounds'],
+    ['当前会话已达 95 轮上限，请新开会话继续','rounds'],
+    ['本会话累计调用已达 137 次上限，请新开会话继续','calls'],
+    ['GPT 本会话累计调用已达 166 次上限，跨日不清零，重发也可能计次。请新开会话继续，已有合格记录不受影响。','calls'],
+    ['当前会话已达到 174 轮上限，请新建一个会话继续。','rounds'],
+    ['GPT 当前会话已达到 165 轮上限。请新开会话继续。轮数按助手消息统计，工具调用也计入轮数。本次请求不再计分。','rounds'],
+    ['本会话累计调用已达 208 次上限，跨日仍然累计，重发也会计次。请新开会话继续。此前记录保留。','calls'],
+    ['当前会话已达 181 轮上限，请开启新会话继续（统计包含工具调用）','rounds'],
+    ['当前会话上下文已接近 512K 上限，请直接新开一个会话继续','context'],
+    ['当前会话上下文已达到或接近 250K 上限，请新开会话继续。此前已通过的会话不受影响，符合平台截断免计条件的短会话不计入通过率。','context'],
+    ['当前会话包含敏感密钥，请新开会话继续。',undefined],
+    ['当前会话已达 0 轮上限，请新开会话继续',undefined],
+    ['当前会话已达 1.3 轮上限，请新开会话继续',undefined],
+    ['当前会话已达 130 轮上限',undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。检测到凭证，已拦截。',undefined],
+    ['当前会话已达 130 次上限，请新开会话继续',undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。请勿继续。',undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。上限按历史记录计算，请勿继续。',undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。工具调用含有凭证。',undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。已有账号配额耗尽。',undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。已有记录要求暂停。',undefined],
+    ['本会话累计调用已达 208 次上限，跨日额度耗尽，请新开会话继续。',undefined],
+    ['本会话累计调用已达 208 次上限，重发已被拦截，请新开会话继续。',undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。轮数'+'计'.repeat(500),undefined],
+    ['当前会话已达 130 轮上限，请新开会话继续。上限按历史轮数计算。未经确认的新要求。',undefined],
+    ['本账号累计调用已达 130 次上限，请新开会话继续',undefined],
+    ['当前会话已达 130 轮上限，请稍后重试',undefined],
     ['当前会话已达 80 轮上限，请稍后重试',undefined]
   ]){
     const row=f.add();
@@ -74,7 +103,24 @@ test('the desktop meter and final error agree on the 80-round and 95-call limits
     assert.equal(reading.cap,kind,notice);
     assert.equal(reading.calls,0);
     assert.equal(desk.failures(f.home,f.roots,f.now-1,f.now,new Map()).some(j=>j.id===row.id),!!kind,notice);
+    const event=JSON.parse(fs.readFileSync(row.rollout_path,'utf8').trim().split('\n').at(-1));
+    cases.push([event,!!kind]);
+    const wrapped=(fields={})=>({...event,payload:{...event.payload,error:{message:JSON.stringify({
+      error:{message,endpoint:'/responses',provider:'Pirten 开发者计划',upstream_status:400,...fields}
+    })}}});
+    cases.push([wrapped(),!!kind],[wrapped({upstream_status:429}),false],
+      [wrapped({provider:'Other'}),false],[wrapped({endpoint:'/chat/completions'}),false]);
   }
+  const expected=cases.map(([,valid])=>valid);
+  assert.deepEqual(cases.map(([event])=>detect.capped(event.payload)),expected);
+  const script=path.resolve(__dirname,'../../skills/resume-text-only/scripts/resume_text_only.py');
+  const result=spawnSync('python',['-I','-X','utf8','-c',[
+    'import json, runpy, sys',
+    "cap_time=runpy.run_path(sys.argv[1])['cap_time']",
+    'print(json.dumps([cap_time(e) is not None for e in json.load(sys.stdin)]))'
+  ].join('\n'),script],{input:JSON.stringify(cases.map(([e])=>e)),encoding:'utf8',windowsHide:true,timeout:10000});
+  assert.equal(result.status,0);
+  assert.deepEqual(JSON.parse(result.stdout),expected);
 });
 
 test('unified scanner respects linked roots and editor metadata, and deduplicates scans',t=>{

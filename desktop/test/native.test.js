@@ -29,7 +29,7 @@ async function receiveInDesktop(opts,threadId,release){
   });
 }
 
-async function serviceHandoff({base,home,requests,hold,startFailure,opts}){
+async function serviceHandoff({base,home,requests,hold,startFailure,opts,expectedGoal}){
   const root=path.resolve(__dirname,'../..');
   fs.cpSync(path.join(root,'skills'),path.join(home,'skills'),{recursive:true});
   fs.copyFileSync(path.join(root,'rules/resume-text-only.md'),path.join(home,'AGENTS.md'));
@@ -69,6 +69,13 @@ async function serviceHandoff({base,home,requests,hold,startFailure,opts}){
     const queue=await codex.session(opts,call=>call('thread/queue/list',{threadId:child}));
     assert.equal(queue.data.length,1);
     assert.equal(queue.data[0].input[0].text,detect.command(source));
+    if(expectedGoal){
+      const before=goals.read(home,source),after=goals.read(home,child);
+      assert.equal(before.status,'blocked');
+      assert.equal(after.status,'active');
+      assert.equal(after.objective,expectedGoal);
+      assert.equal(after.token_budget,before.token_budget-before.tokens_used);
+    }
     change(child);
     desktop=receiveInDesktop(opts,child,release);
     desktop.catch(()=>{});
@@ -77,14 +84,20 @@ async function serviceHandoff({base,home,requests,hold,startFailure,opts}){
     assert.equal(back.id,original);assert.equal(back.child,child);
     assert.ok(detect.started(home,{id:source,cwd:opts.cwd},child));
     change(original);
-    await until(()=>requests.length>=2);
+    const expected=expectedGoal?3:2;
+    await until(()=>requests.length>=expected);
     assert.ok(requests[1].includes(detect.command(source)));
-    assert.deepEqual(packets.filter(p=>p.event==='progress').map(p=>p.phase),['新建中','发送中','发送中','接收中','已送达']);
+    if(expectedGoal){
+      assert.ok(requests[2].includes(expectedGoal));
+      assert.ok(requests[2].includes('partial desktop progress'));
+    }
+    assert.deepEqual(packets.filter(p=>p.event==='progress').map(p=>p.phase),
+      ['新建中','发送中',...(expectedGoal?[undefined]:[]),'发送中','接收中','已送达']);
     assert.deepEqual(packets.filter(p=>['open','restore'].includes(p.event)).map(p=>p.event),['open','restore']);
     // Leaving the companion must not cancel the desktop's in-flight request.
     proc.stdin.end();
     assert.equal(await closed,0);
-    assert.equal(requests.length,2);
+    assert.equal(requests.length,expected);
   }finally{
     hold.resolve();release.resolve();proc.stdin.end();
     await closed;g.close();
@@ -94,10 +107,11 @@ async function serviceHandoff({base,home,requests,hold,startFailure,opts}){
 
 for(const [kind,notice,withGoal,service] of [
   ['VS Code without ChatGPT', 'GPT '+callLimit.replace('95','100'),false,'editor'],
-  ['VS Code with a goal', 'GPT '+roundLimit.replace('80','100'),true,'editor'],
+  ['VS Code with a goal', 'GPT '+roundLimit.replace('80','130'),true,'editor'],
   ['95 calls via service after upgrade',callLimit,false,true],
   ['GPT 100 calls via service', 'GPT '+callLimit.replace('95','100'),false,true],
   ['GPT 100 rounds with a goal', 'GPT '+roundLimit.replace('80','100'),true],
+  ['GPT 130 rounds via service with a goal', 'GPT '+roundLimit.replace('80','130'),true,true],
   ['80 rounds without a goal',roundLimit,false],
   ['80 rounds with a goal',roundLimit,true],
   ['95 calls with a goal',callLimit,true]
@@ -117,7 +131,7 @@ test((service==='editor'?'editor picks up a single queued turn in ':'desktop rec
       if(req.url!=='/v1/responses')return res.writeHead(404).end();
       requests.push(Buffer.concat(body).toString());
       if(requests.length===1) {
-        if(editor && withGoal)await allowFailure.promise;
+        if(service && withGoal)await allowFailure.promise;
         const message='CC Switch local proxy failed while handling Codex endpoint /responses. Provider: Pirten 开发者计划; model: gpt-5.4; upstream_status: HTTP 400; cause: '+notice;
         return res.writeHead(400,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message,type:'invalid_request_error',upstream_status:400,endpoint:'/responses',provider:'Pirten 开发者计划'}}));
       }
@@ -157,7 +171,7 @@ test((service==='editor'?'editor picks up a single queued turn in ':'desktop rec
       await call('turn/start',{threadId,input:[{type:'text',text:'mock desktop failure'}]});
       // Attach the goal to the active request. Setting it after task_complete
       // would start a new source turn, invalidating this cap by design.
-      if(editor && withGoal){
+      if(service && withGoal){
         try{
           await call('thread/goal/set',{threadId,objective,origin:'automatic',status:'active',tokenBudget:5555});
         }finally{allowFailure.resolve();}
@@ -170,7 +184,7 @@ test((service==='editor'?'editor picks up a single queued turn in ':'desktop rec
     });
     if(editor)return vscode.check({base,home,cwd,requests,hold,startFailure,target,port:server.address().port,
       objective:withGoal?objective:null});
-    if(service)return serviceHandoff({base,home,requests,hold,startFailure,opts});
+    if(service)return serviceHandoff({base,home,requests,hold,startFailure,opts,expectedGoal:withGoal?objective:null});
     const src=await startFailure();
     const failures=desk.failures(home,roots,since,Date.now(),new Map());
     if(!failures.length){

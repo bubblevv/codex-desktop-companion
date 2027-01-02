@@ -108,7 +108,7 @@ def build(output,verify,smoke=False):
             subprocess.run([str(stage/'UiTest.exe'),str(report)],cwd=stage,check=True,timeout=30)
             print(json.loads(Path(str(report)+'.json').read_text('utf8')))
         source=output/(NAME+'-source.zip')
-        sources=[ROOT/filename for filename in FILES]+[ROOT/'desktop/build.py',ROOT/'tools/package_link.py',
+        sources=[ROOT/filename for filename in FILES]+[ROOT/'desktop/build.py',ROOT/'tools/package_link.py',ROOT/'tools/sync_cap.js',
             *(ROOT/'vscode'/s for s in ('extension.js','package.json','README.md')),
             ROOT/'README.md',ROOT/'vscode/icon.png',ROOT/'desktop/ui/pirten.ico',ROOT/'docs/sidebar.png',ROOT/'docs/tasks.png',
             *sorted((ROOT/'desktop/ui').glob('*.cs')),*sorted((ROOT/'desktop/test').glob('*.test.js')),

@@ -3,7 +3,7 @@
   "publisher": "paul-local",
   "icon": "icon.png",
   "repository": {"type":"git","url":"https://github.com/bubblevv/pirten-pro.git"},
-  "version": "2.0.0",
+  "version": "2.0.1",
   "displayName": "Pirten 专业版 · VS Code 联动",
   "description": "连接本机 Pirten 专业版，在已打开的可信工作区接收 Codex 续接会话。",
   "engines": {"vscode": "^1.110.0"},
